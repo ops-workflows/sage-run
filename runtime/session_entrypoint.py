@@ -57,6 +57,13 @@ from claude_agent_sdk import (
     query,
 )
 
+from shared.lib.schedule_state import (
+    SCHEDULE_STATE_PATH,
+    SCHEDULE_STATE_SNAPSHOT_ENV,
+    SCHEDULE_STATE_TOKEN_ENV,
+    SCHEDULE_STATE_TOKEN_HEADER,
+)
+
 logging.basicConfig(level=logging.INFO, format="[entrypoint] %(message)s")
 logger = logging.getLogger(__name__)
 
@@ -65,6 +72,7 @@ logger = logging.getLogger(__name__)
 TASK_ID = os.environ["TASK_ID"]
 TASK_PROMPT = os.environ["TASK_PROMPT"]
 TASK_METADATA = json.loads(os.environ.get("TASK_METADATA", "{}"))
+_SCHEDULE_STATE_TOKEN = os.environ.pop(SCHEDULE_STATE_TOKEN_ENV, "")
 
 # Source directories (read-only mounts from host)
 PLUGIN_SOURCE_DIR = Path(os.environ.get("PLUGIN_SOURCE_DIR", "/plugin-src"))
@@ -447,6 +455,34 @@ async def _get_client() -> httpx.AsyncClient:
     return _http_client
 
 
+async def _load_schedule_state_snapshot() -> None:
+    """Make an authenticated attempt-start read available to workflow helpers, without the token."""
+    os.environ.pop(SCHEDULE_STATE_SNAPSHOT_ENV, None)
+    if not _SCHEDULE_STATE_TOKEN:
+        return
+    try:
+        client = await _get_client()
+        response = await client.get(
+            f"{GATEWAY_URL.rstrip('/')}{SCHEDULE_STATE_PATH}",
+            headers={"X-Task-Id": TASK_ID, SCHEDULE_STATE_TOKEN_HEADER: _SCHEDULE_STATE_TOKEN},
+            timeout=5.0,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data, dict) and data.get("status") == "ok":
+            state, revision, schedule_name = data.get("state"), data.get("revision"), data.get("schedule_name")
+            if isinstance(state, dict) and type(revision) is int and isinstance(schedule_name, str):
+                os.environ[SCHEDULE_STATE_SNAPSHOT_ENV] = json.dumps(
+                    {"status": "ok", "schedule_name": schedule_name, "state": state, "revision": revision},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                return
+    except (httpx.HTTPError, ValueError):
+        pass
+    logger.warning("Schedule state snapshot unavailable")
+
+
 async def heartbeat_loop():
     """Send periodic heartbeats to the Gateway."""
     client = await _get_client()
@@ -613,6 +649,10 @@ def _load_project_mcp_servers_config() -> dict[str, Any] | None:
     if not isinstance(servers, dict) or not servers:
         return None
     return {"mcpServers": servers}
+
+
+def _uses_schedule_token(config: dict[str, Any] | None) -> bool:
+    return config is not None and f"${{{SCHEDULE_STATE_TOKEN_ENV}}}" in json.dumps(config)
 
 
 def _merge_plugin_hooks_into_claude_settings() -> None:
@@ -810,6 +850,13 @@ def _apply_secret_credential_denies() -> None:
         discovered_names=_collect_secret_env_keys(),
         existing_entries=current if isinstance(current, list) else [],
     )
+    if _SCHEDULE_STATE_TOKEN:
+        envvars = [entry for entry in envvars if entry["name"] != SCHEDULE_STATE_TOKEN_ENV]
+        envvars.append({"name": SCHEDULE_STATE_TOKEN_ENV, "mode": "deny"})
+        if sandbox.get("enabled") and _uses_schedule_token(_load_project_mcp_servers_config()):
+            sandbox["failIfUnavailable"] = True
+            sandbox["allowUnsandboxedCommands"] = False
+            sandbox.pop("excludedCommands", None)
     if not envvars:
         return
 
@@ -1693,6 +1740,10 @@ async def run_agent_session(secret_env: dict[str, str], progress_state: dict[str
     project_mcp_servers = _load_project_mcp_servers_config()
     if project_mcp_servers is not None:
         options.mcp_servers = project_mcp_servers
+        if _uses_schedule_token(project_mcp_servers):
+            sandbox = _load_claude_settings().get("sandbox")
+            token = _SCHEDULE_STATE_TOKEN if isinstance(sandbox, dict) and sandbox.get("enabled") else ""
+            options.env = {**options.env, SCHEDULE_STATE_TOKEN_ENV: token}
 
     # Launch with the coordinator agent declared in settings.json ("agent": ...).
     # The SDK has no dedicated field for this, so pass it through --agent, which
@@ -2194,6 +2245,7 @@ async def main():
 
     secret_env = _load_secret_env()
     logger.info("Loaded %d secret env vars for harness + MCP auth", len(secret_env))
+    await _load_schedule_state_snapshot()
     _seed_claude_model_costs()
 
     await report_event(

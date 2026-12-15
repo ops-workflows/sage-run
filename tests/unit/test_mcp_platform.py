@@ -2,13 +2,51 @@
 
 from __future__ import annotations
 
+import json
+from functools import partial
+
+import httpx
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 
 from mcps.core import mcp_platform
 from shared.lib.github_app import GitHubAppError
 from shared.lib.platform_secrets import GitHubAppConnection
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_schedule_tools_use_transport_identity_and_return_explicit_status(monkeypatch):
+    seen = []
+
+    def handle(request):
+        assert request.url.path == "/api/runtime/schedule-state"
+        assert request.headers["x-task-id"] == "task-id"
+        assert request.headers["x-schedule-token"] == "attempt-capability"
+        assert "x-task-workflow" not in request.headers
+        seen.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"status": "ok", "schedule_name": "daily", "revision": 3, "state": {"cursor": "old"}}
+            )
+        assert json.loads(request.content) == {"expected_revision": 3, "state": {"cursor": "new"}}
+        return httpx.Response(409, json={"status": "conflict", "revision": 4})
+
+    monkeypatch.setattr(mcp_platform.httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handle)))
+    assert mcp_platform.get_schedule_state(headers={"x-task-id": "task-id"}) == {"status": "unauthorized"}
+    transport = StreamableHttpTransport(
+        "http://platform.test/mcp",
+        headers={"X-Task-Id": "task-id", "X-Schedule-Token": "attempt-capability", "X-Task-Workflow": "spoofed"},
+        httpx_client_factory=partial(httpx.AsyncClient, transport=httpx.ASGITransport(app=mcp_platform.app)),
+    )
+    async with mcp_platform.app.router.lifespan_context(mcp_platform.app), Client(transport) as client:
+        result = await client.call_tool("get_schedule_state", {})
+        assert result.data == {"status": "ok", "schedule_name": "daily", "revision": 3, "state": {"cursor": "old"}}
+        result = await client.call_tool("replace_schedule_state", {"expected_revision": 3, "state": {"cursor": "new"}})
+        assert result.data == {"status": "conflict", "revision": 4}
+    assert seen == ["GET", "PUT"]
 
 
 @pytest.mark.parametrize(

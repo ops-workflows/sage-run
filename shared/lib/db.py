@@ -120,6 +120,48 @@ async def ensure_runtime_schema() -> None:
         await conn.execute(text("ALTER TABLE task_queue.tasks ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE task_queue.tasks ADD COLUMN IF NOT EXISTS initiator TEXT"))
         await conn.execute(text("ALTER TABLE task_queue.tasks ADD COLUMN IF NOT EXISTS dedupe_keys TEXT[]"))
+        await conn.execute(
+            text(
+                "ALTER TABLE control_plane.schedules ADD COLUMN IF NOT EXISTS "
+                "state JSONB NOT NULL DEFAULT '{}' CONSTRAINT ck_schedules_state_object "
+                "CHECK (jsonb_typeof(state) = 'object')"
+            )
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE control_plane.schedules ADD COLUMN IF NOT EXISTS state_revision BIGINT NOT NULL DEFAULT 0"
+            )
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE task_queue.tasks ADD COLUMN IF NOT EXISTS schedule_id UUID "
+                "CONSTRAINT fk_tasks_schedule REFERENCES control_plane.schedules(id) ON DELETE SET NULL, "
+                "ADD COLUMN IF NOT EXISTS schedule_state_token_digest TEXT"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_schedule ON task_queue.tasks (schedule_id) "
+                "WHERE schedule_id IS NOT NULL"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION task_queue.revoke_schedule_state_token() RETURNS trigger "
+                "LANGUAGE plpgsql AS $$ BEGIN "
+                "IF NEW.status::text IN ('queued', 'succeeded', 'failed', 'lost', 'timed_out') "
+                "OR NEW.schedule_id IS NULL OR NEW.archived_at IS NOT NULL "
+                "THEN NEW.schedule_state_token_digest := NULL; END IF; RETURN NEW; END $$"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE OR REPLACE TRIGGER tasks_revoke_schedule_state_token "
+                "BEFORE UPDATE OF status, schedule_id, archived_at ON task_queue.tasks FOR EACH ROW "
+                "WHEN (OLD.schedule_state_token_digest IS NOT NULL) "
+                "EXECUTE FUNCTION task_queue.revoke_schedule_state_token()"
+            )
+        )
         await conn.execute(text("DROP INDEX IF EXISTS task_queue.idx_tasks_coalesce"))
         await conn.execute(text("ALTER TABLE task_queue.tasks DROP COLUMN IF EXISTS coalesce_key"))
         await conn.execute(

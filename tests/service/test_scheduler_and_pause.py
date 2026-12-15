@@ -197,6 +197,7 @@ async def test_schedule_handler_creates_task_and_updates_last_run(
         await db_session.execute(select(Schedule).where(Schedule.agent_id == agent.id, Schedule.name == "test-daily"))
     ).scalar_one()
     assert sched.last_run is not None
+    assert t.schedule_id == sched.id
 
 
 @pytest.mark.asyncio

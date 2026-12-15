@@ -42,6 +42,7 @@ CREATE TABLE task_queue.tasks (
     duration_sec    FLOAT,
     error           TEXT,
     dedupe_keys     TEXT[],
+    schedule_state_token_digest TEXT,
     archived_at     TIMESTAMPTZ,
     created         TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated         TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -151,11 +152,32 @@ CREATE TABLE control_plane.schedules (
     enabled     BOOLEAN DEFAULT TRUE,
     last_run    TIMESTAMPTZ,
     next_run    TIMESTAMPTZ,
+    state       JSONB NOT NULL DEFAULT '{}' CONSTRAINT ck_schedules_state_object CHECK (jsonb_typeof(state) = 'object'),
+    state_revision BIGINT NOT NULL DEFAULT 0,
     created     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_schedules_agent ON control_plane.schedules (agent_id);
 CREATE INDEX idx_schedules_enabled ON control_plane.schedules (enabled) WHERE enabled = TRUE;
+
+ALTER TABLE task_queue.tasks ADD COLUMN schedule_id UUID
+    CONSTRAINT fk_tasks_schedule REFERENCES control_plane.schedules(id) ON DELETE SET NULL;
+CREATE INDEX idx_tasks_schedule ON task_queue.tasks (schedule_id) WHERE schedule_id IS NOT NULL;
+
+CREATE FUNCTION task_queue.revoke_schedule_state_token() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status::text IN ('queued', 'succeeded', 'failed', 'lost', 'timed_out')
+       OR NEW.schedule_id IS NULL OR NEW.archived_at IS NOT NULL THEN
+        NEW.schedule_state_token_digest := NULL;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER tasks_revoke_schedule_state_token
+BEFORE UPDATE OF status, schedule_id, archived_at ON task_queue.tasks FOR EACH ROW
+WHEN (OLD.schedule_state_token_digest IS NOT NULL)
+EXECUTE FUNCTION task_queue.revoke_schedule_state_token();
 
 CREATE TABLE control_plane.knowledge_sources (
     id                            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

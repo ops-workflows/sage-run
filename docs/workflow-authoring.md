@@ -211,6 +211,44 @@ env, platform `runtime_env`, and task-injection headers (`TASK_ID`,
 `TASK_WORKFLOW`, `MESSAGE_CHANNEL`, `MESSAGE_CHANNEL_ID`,
 `MESSAGE_THREAD_ID`).
 
+### Durable schedule state
+
+Each cron schedule starts with `{}` at revision `0`. Its state persists across
+runs and configuration edits to the same workflow and schedule name. Removing
+the schedule removes its state. `last_run_at` still records when the scheduler
+enqueued the task, not when a state write succeeded.
+
+To opt in, add these headers to the workflow's internal `platform` MCP server:
+
+```json
+{
+  "X-Task-Id": "${TASK_ID}",
+  "X-Schedule-Token": "${TASK_SCHEDULE_TOKEN}"
+}
+```
+
+Use the runtime's enabled Claude sandbox for credential delivery. Keep
+`TASK_SCHEDULE_TOKEN` out of prompts, tool arguments, shell scripts, and logs.
+Only a running attempt of a scheduler-bound task can access that schedule's
+state. Manual, event-triggered, and handoff tasks cannot gain access by
+copying schedule metadata.
+
+- `mcp__platform__get_schedule_state` returns `status`, `schedule_name`,
+  `revision`, and `state`. A new schedule has `status: "ok"`, revision `0`,
+  and state `{}`.
+- `mcp__platform__replace_schedule_state(expected_revision, state)` replaces
+  the **entire** object and returns `status: "ok"` and the incremented
+  revision. The compact UTF-8 JSON object may be at most 64 KiB. Store
+  progress or cursors here, not secrets or large artifacts.
+- On `conflict`, read again and reconcile before retrying; do not blindly
+  overwrite another run's update. `unauthorized` means the current task
+  attempt does not have access.
+
+For deterministic helpers, the runtime also exposes an authenticated
+attempt-start snapshot as JSON in `SAGE_RUN_SCHEDULE_STATE_SNAPSHOT`. It is
+unset for regular tasks or if the read failed. It does not update after a
+write; use a fresh MCP read if you need current state.
+
 ## Skills and hooks
 
 - **Skills** (`skills/<name>/SKILL.md`) are markdown knowledge packages an

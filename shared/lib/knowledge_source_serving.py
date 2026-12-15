@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import threading
 import uuid
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from graphify.analyze import graph_diff
 from graphify.build import edge_datas
 from graphify.serve import (
     _query_graph_text,
@@ -22,7 +24,7 @@ from graphify.serve import (
     _shortest_path_text,
 )
 from networkx.readwrite import json_graph
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.lib.knowledge_source_authorization import (
@@ -30,7 +32,7 @@ from shared.lib.knowledge_source_authorization import (
     KnowledgeSourceGrants,
     workflow_source_grants,
 )
-from shared.lib.knowledge_source_cache import HydratedKnowledgeSource, hydrate_knowledge_source
+from shared.lib.knowledge_source_cache import HydratedKnowledgeSource, hydrate_knowledge_source, read_version_graph
 from shared.lib.models import KnowledgeSource, KnowledgeSourceVersion
 from shared.lib.object_store import ObjectStore
 from shared.lib.workflow_paths import discover_workflow_packages
@@ -46,6 +48,7 @@ MAX_SOURCE_SEARCH_PREVIEW_CHARS = 500
 SOURCE_SEARCH_SKIP_DIRS = frozenset({".git", ".serena", ".next", "build", "dist", "node_modules", "target"})
 MAX_GRAPH_QUERY_CHARS = 512
 MAX_GRAPH_QUERY_DEPTH = 6
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 @dataclass(frozen=True)
@@ -166,7 +169,7 @@ class KnowledgeSourceServingRegistry:
             return {"ready_sources": len(self._by_alias), "degraded_sources": dict(self._errors)}
 
     @contextmanager
-    def pin(self, alias: str, workflow: str) -> Iterator[ServingSnapshot]:
+    def pin(self, alias: str, workflow: str, *, expected_version_id: str | None = None) -> Iterator[ServingSnapshot]:
         self.authorize(workflow, alias)
         with self._lock:
             snapshot = self._by_alias.get(alias)
@@ -174,6 +177,8 @@ class KnowledgeSourceServingRegistry:
                 raise KnowledgeSourceServingError(
                     f"Knowledge Source is not available or does not support graph capability: {alias}"
                 )
+            if expected_version_id is not None and str(snapshot.version_id) != expected_version_id:
+                raise KnowledgeSourceServingError("The live graph version changed; choose a new run snapshot")
             key = (snapshot.source_id, snapshot.version_id)
             self._pins[key] = self._pins.get(key, 0) + 1
         try:
@@ -248,7 +253,7 @@ class KnowledgeSourceCatalog:
             if not grants.allows(source.canonical_alias):
                 continue
             capabilities = {
-                ("github", "code_graph"): ["graph", "literal_source"],
+                ("github", "code_graph"): ["graph", "literal_source", "graph_diff"],
                 ("confluence", "hybrid_vector"): ["hybrid_search"],
             }.get((source.source_kind, source.index_kind), [])
             status = "unavailable"
@@ -287,6 +292,131 @@ class KnowledgeSourceCatalog:
                 }
             )
         return entries
+
+    async def get_graph_diff(
+        self,
+        session: AsyncSession,
+        workflow: str,
+        alias: str,
+        base_sha: str,
+        head_sha: str,
+        head_version_id: uuid.UUID,
+        *,
+        offset: int = 0,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        self.registry.authorize(workflow, alias)
+        if not _COMMIT_SHA.fullmatch(base_sha) or not _COMMIT_SHA.fullmatch(head_sha):
+            raise ValueError("Graph diffs require two full lowercase commit SHAs")
+        if offset < 0:
+            raise ValueError("Graph diff offset must be nonnegative")
+        limit = _bounded_limit(limit, maximum=100)
+        source_id = await session.scalar(select(KnowledgeSource.id).where(KnowledgeSource.canonical_alias == alias))
+        if source_id is None:
+            raise KnowledgeSourceServingError("Knowledge Source is unavailable")
+        locked = await session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:lock_key)"),
+            {"lock_key": int.from_bytes(source_id.bytes[:8], byteorder="big", signed=True)},
+        )
+        if not locked:
+            raise KnowledgeSourceServingError("Knowledge Source is being synchronized or pruned; retry the comparison")
+        row = (
+            await session.execute(
+                select(KnowledgeSource, KnowledgeSourceVersion)
+                .join(KnowledgeSourceVersion, KnowledgeSourceVersion.source_id == KnowledgeSource.id)
+                .where(
+                    KnowledgeSource.id == source_id,
+                    KnowledgeSource.enabled.is_(True),
+                    KnowledgeSource.serving_suspended_at.is_(None),
+                    KnowledgeSource.source_kind == "github",
+                    KnowledgeSource.index_kind == "code_graph",
+                    KnowledgeSourceVersion.id == head_version_id,
+                    KnowledgeSourceVersion.commit_sha == head_sha,
+                    KnowledgeSourceVersion.index_kind == "code_graph",
+                    KnowledgeSourceVersion.status == "succeeded",
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            raise KnowledgeSourceServingError("The requested graph head is not a retained successful version")
+        source, head = row
+        base = (
+            head
+            if base_sha == head_sha
+            else await session.scalar(
+                select(KnowledgeSourceVersion).where(
+                    KnowledgeSourceVersion.source_id == source_id,
+                    KnowledgeSourceVersion.commit_sha == base_sha,
+                    KnowledgeSourceVersion.index_kind == "code_graph",
+                    KnowledgeSourceVersion.status == "succeeded",
+                    KnowledgeSourceVersion.graphify_version == head.graphify_version,
+                    KnowledgeSourceVersion.extraction_config_hash == head.extraction_config_hash,
+                )
+            )
+        )
+        if base is None:
+            raise KnowledgeSourceServingError("No compatible retained baseline exists for the requested commit")
+
+        def compare() -> dict[str, Any]:
+            options = {"bucket": self.registry.bucket, "object_store": self.registry.object_store}
+            head_graph = read_version_graph(source, head, **options)
+            base_graph = head_graph if base is head else read_version_graph(source, base, **options)
+            return _describe_graph_diff(base_graph, head_graph, offset=offset, limit=limit)
+
+        result = await asyncio.to_thread(compare)
+        return {
+            "source": alias,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "base_version_id": str(base.id),
+            "head_version_id": str(head.id),
+            **result,
+        }
+
+
+def _describe_graph_diff(base: dict[str, Any], head: dict[str, Any], *, offset: int, limit: int) -> dict[str, Any]:
+    old_graph = _build_graphify_graph(base, preserve_direction=True)
+    new_graph = _build_graphify_graph(head, preserve_direction=True)
+    diff = graph_diff(old_graph, new_graph)
+    changes = []
+    counts = {}
+    for key, action, graph in (
+        ("new_nodes", "added", new_graph),
+        ("removed_nodes", "removed", old_graph),
+        ("new_edges", "added", new_graph),
+        ("removed_edges", "removed", old_graph),
+    ):
+        counts[key] = len(diff[key])
+        for item in diff[key]:
+            node_ids = [item["id"]] if "id" in item else [item["source"], item["target"]]
+            anchors = [
+                {
+                    "id": node,
+                    **{
+                        k: graph.nodes[node][k]
+                        for k in ("label", "source_file", "source_location", "line")
+                        if k in graph.nodes[node]
+                    },
+                }
+                for node in node_ids
+            ]
+            paths = sorted({anchor["source_file"] for anchor in anchors if anchor.get("source_file")})
+            changes.append({"action": action, "paths": paths, "anchors": anchors, **item})
+    changes.sort(
+        key=lambda item: (
+            item["paths"],
+            item["action"],
+            [anchor["id"] for anchor in item["anchors"]],
+            item.get("relation") or "",
+        )
+    )
+    end = offset + limit
+    return {
+        "status": "changed" if changes else "no_changes",
+        "counts": counts,
+        "changes": changes[offset:end],
+        "next_offset": end if end < len(changes) else None,
+    }
 
 
 def search_symbols(snapshot: ServingSnapshot, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
@@ -519,7 +649,7 @@ def _graphify_graph(snapshot: ServingSnapshot):
     return _build_graphify_graph(snapshot.graph)
 
 
-def _build_graphify_graph(source: dict[str, Any]):
+def _build_graphify_graph(source: dict[str, Any], *, preserve_direction: bool = False):
     data = dict(source)
     if "links" not in data and "edges" in data:
         data["links"] = data["edges"]
@@ -527,7 +657,7 @@ def _build_graphify_graph(source: dict[str, Any]):
         {**node, "label": node.get("label") or node.get("name") or node["id"]} for node in data.get("nodes", [])
     ]
     logical_directed = bool(data.get("directed", False))
-    data["directed"] = True
+    data["directed"] = logical_directed if preserve_direction else True
     try:
         graph = json_graph.node_link_graph(data, edges="links")
     except TypeError:

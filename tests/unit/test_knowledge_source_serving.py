@@ -244,6 +244,37 @@ def test_registry_grants_filter_listing_and_pin(tmp_path, monkeypatch):
     assert registry.list_sources("example")[0]["alias"] == snapshot.canonical_alias
     with registry.pin(snapshot.canonical_alias, "example") as pinned:
         assert pinned == snapshot
+    with (
+        pytest.raises(knowledge_serving.KnowledgeSourceServingError, match="version changed"),
+        registry.pin(snapshot.canonical_alias, "example", expected_version_id=str(uuid.uuid4())),
+    ):
+        pass
+
+
+def test_graph_diff_pages_structural_changes_with_old_and_new_source_anchors(tmp_path):
+    head = _snapshot(tmp_path).graph
+    base = {
+        "nodes": [
+            {"id": "function:main", "name": "main", "source_file": "app.py", "line": 1},
+            {"id": "function:old", "name": "old", "source_file": "old.py", "line": 9},
+        ],
+        "links": [{"source": "function:main", "target": "function:old", "relation": "CALLS"}],
+    }
+
+    first = knowledge_serving._describe_graph_diff(base, head, offset=0, limit=3)
+    last = knowledge_serving._describe_graph_diff(base, head, offset=first["next_offset"], limit=3)
+    assert first["counts"] == {"new_nodes": 1, "removed_nodes": 1, "new_edges": 1, "removed_edges": 1}
+    assert first["next_offset"] == 3
+    assert last["next_offset"] is None
+    changes = first["changes"] + last["changes"]
+    removed = next(item for item in changes if item.get("id") == "function:old")
+    assert removed["paths"] == ["old.py"]
+    assert removed["anchors"][0]["line"] == 9
+    added_edge = next(item for item in changes if item.get("target") == "function:helper")
+    assert [anchor["line"] for anchor in added_edge["anchors"]] == [1, 2]
+    same = knowledge_serving._describe_graph_diff(head, head, offset=0, limit=3)
+    assert same["status"] == "no_changes"
+    assert same["changes"] == []
 
 
 @pytest.mark.asyncio

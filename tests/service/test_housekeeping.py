@@ -62,8 +62,9 @@ async def test_record_background_job_run_persists_duration(db_session):
     assert run.duration_sec == 2.0
 
 
-async def test_prune_knowledge_source_history_keeps_latest_versions_and_runs(db_session, monkeypatch):
-    anchor = datetime(2025, 1, 10, tzinfo=UTC)
+@pytest.mark.parametrize("retention_days", [0, 14])
+async def test_prune_knowledge_source_history_keeps_latest_versions_and_runs(db_session, monkeypatch, retention_days):
+    anchor = datetime.now(UTC) - timedelta(days=1)
     source = KnowledgeSource(
         canonical_alias="application",
         repository_url="https://github.example.com/org/application.git",
@@ -110,21 +111,22 @@ async def test_prune_knowledge_source_history_keeps_latest_versions_and_runs(db_
             return True
 
     monkeypatch.setattr("shared.lib.housekeeping.settings.knowledge_source_object_store_bucket", "knowledge")
+    monkeypatch.setattr("shared.lib.housekeeping.settings.knowledge_graph_retention_days", retention_days)
     versions_pruned, runs_pruned, warnings = await prune_knowledge_source_history(
         db_session,
         object_store=Store(),
     )
 
-    assert (versions_pruned, runs_pruned, warnings) == (2, 2, [])
-    assert sorted(deleted) == [
-        "knowledge-sources/application/0/graph.json",
-        "knowledge-sources/application/1/graph.json",
-    ]
+    expected_pruned = 0 if retention_days else 2
+    assert (versions_pruned, runs_pruned, warnings) == (expected_pruned, 2, [])
+    assert sorted(deleted) == [f"knowledge-sources/application/{index}/graph.json" for index in range(expected_pruned)]
     remaining_versions = list(
         (await db_session.execute(select(KnowledgeSourceVersion).order_by(KnowledgeSourceVersion.created_at))).scalars()
     )
     remaining_runs = list(
         (await db_session.execute(select(BackgroundJobRun).order_by(BackgroundJobRun.started_at))).scalars()
     )
-    assert [version.commit_sha for version in remaining_versions] == [f"{index:040x}" for index in range(2, 7)]
+    assert [version.commit_sha for version in remaining_versions] == [
+        f"{index:040x}" for index in range(expected_pruned, 7)
+    ]
     assert [run.summary["run"] for run in remaining_runs] == [2, 3, 4, 5, 6]

@@ -94,6 +94,7 @@ class Settings(
     knowledge_source_serving_cache_root: str = "/var/lib/sage-run/knowledge"
     knowledge_source_refresh_interval_sec: int = 30
     knowledge_source_cache_versions_to_keep: int = 2
+    knowledge_graph_retention_days: int = Field(default=0, ge=0)
     knowledge_embeddings_openai_base_url: str = "http://model-gateway:1235/v1"
     knowledge_embeddings_openai_model: str = ""
     knowledge_embeddings_dimensions: int = Field(default=0, ge=0)

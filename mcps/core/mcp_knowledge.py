@@ -7,6 +7,7 @@ import logging
 from contextlib import suppress
 from pathlib import Path
 from typing import Annotated, Any
+from uuid import UUID
 
 import httpx
 from fastmcp import FastMCP
@@ -115,6 +116,27 @@ async def list_sources(headers: dict[str, str] = CurrentHeaders()) -> list[dict[
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def get_graph_diff(
+    source_alias: Annotated[str, "Approved Knowledge Source alias advertising graph_diff."],
+    base_sha: Annotated[str, "Full SHA of the retained baseline."],
+    head_sha: Annotated[str, "Full SHA of the retained target graph, e.g. the promoted SHA from list_sources."],
+    head_version_id: Annotated[UUID, "Target graph version ID, e.g. the promoted ID from list_sources."],
+    headers: dict[str, str] = CurrentHeaders(),
+    offset: Annotated[int, "Zero for the first page; use next_offset with the same snapshot pair."] = 0,
+    limit: Annotated[int, "Maximum changes returned, from 1 through 100."] = 30,
+) -> dict[str, Any]:
+    """Return added and removed graph nodes and relationships, grouped by source paths.
+
+    An unchanged graph does not imply unchanged source code. An unavailable baseline is an error.
+    """
+    workflow = _authorized_workflow(headers)
+    async with async_session_factory() as session:
+        return await catalog.get_graph_diff(
+            session, workflow, source_alias, base_sha, head_sha, head_version_id, offset=offset, limit=limit
+        )
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 async def search_knowledge(
     source_alias: Annotated[str, "Approved canonical alias advertising hybrid_search in list_sources."],
     query: Annotated[str, "Knowledge question, at most 2000 characters."],
@@ -169,9 +191,10 @@ def query_graph(
         list[str] | None,
         "Optional Graphify relationship filters such as call, import, inherit, or reference.",
     ] = None,
+    expected_version_id: Annotated[str | None, "Fail if the live graph no longer matches this version."] = None,
 ) -> dict[str, Any]:
     """Run Graphify's ranked query and traversal against one commit-pinned graph."""
-    with registry.pin(source_alias, _authorized_workflow(headers)) as snapshot:
+    with registry.pin(source_alias, _authorized_workflow(headers), expected_version_id=expected_version_id) as snapshot:
         return query_local_graph(
             snapshot,
             question,
@@ -257,9 +280,10 @@ def search_source(
     ],
     headers: dict[str, str] = CurrentHeaders(),
     limit: Annotated[int, "Maximum matching source lines, from 1 through 50."] = 20,
+    expected_version_id: Annotated[str | None, "Fail if the live graph no longer matches this version."] = None,
 ) -> dict[str, Any]:
     """Use literal source lookup only for a provider-known exact string after graph retrieval misses."""
-    with registry.pin(source_alias, _authorized_workflow(headers)) as snapshot:
+    with registry.pin(source_alias, _authorized_workflow(headers), expected_version_id=expected_version_id) as snapshot:
         return search_local_source(snapshot, query, limit=limit)
 
 
@@ -308,9 +332,10 @@ def get_source_excerpt(
     start_line: Annotated[int, "One-based first line."],
     end_line: Annotated[int, "One-based final line, at most 200 lines after start_line."],
     headers: dict[str, str] = CurrentHeaders(),
+    expected_version_id: Annotated[str | None, "Fail if the live graph no longer matches this version."] = None,
 ) -> dict[str, Any]:
     """Read a bounded excerpt from one authorized immutable source snapshot."""
-    with registry.pin(source_alias, _authorized_workflow(headers)) as snapshot:
+    with registry.pin(source_alias, _authorized_workflow(headers), expected_version_id=expected_version_id) as snapshot:
         return get_local_source_excerpt(snapshot, source_file, start_line=start_line, end_line=end_line)
 
 

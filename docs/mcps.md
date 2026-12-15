@@ -121,6 +121,7 @@ not. The cap is a ceiling, not a target.
 | `list_sources` | List authorized source aliases, capabilities, readiness, and promoted versions. |
 | `search_knowledge` | Retrieve bounded Confluence chunks using pgvector dense search plus PostgreSQL full-text search fused with RRF; default limit 6. Requires `hybrid_search`. |
 | `query_graph` | Run Graphify's ranked natural-language query with bounded BFS or DFS traversal and no raw-source fallback. |
+| `get_graph_diff` | Compare two retained code graph versions. Supply both exact SHAs and the target `version_id` (for example, from `list_sources`); consume `next_offset` with the same input until it is null. Returns added/removed nodes and relationships with source anchors, not a file diff. An unavailable or incompatible baseline is an error. |
 | `explain_node` | Resolve a node ID, repository path, or precise label with Graphify ambiguity handling and return its bounded connections. |
 | `shortest_path` | Resolve two concepts and return Graphify's deterministic directed path; optionally retry undirected for structural proximity. |
 | `get_graph_overview` | Return graph size and high-degree nodes for source orientation. |
@@ -138,6 +139,10 @@ provenance, heading/hierarchy context, content, retrieval mode, and ranking
 scores, not embeddings or credentials. PostgreSQL full-text ranking is not
 BM25. Query embedding failure can return lexical fallback; optional reranking
 is disabled by default and failures preserve RRF order.
+
+When following up on a graph diff, pass `expected_version_id` to `query_graph`,
+`search_source`, or `get_source_excerpt` to fail if the live snapshot has
+changed. A diff measures graph structure, not changes to file contents.
 
 Source credentials are instance-owned named connections, including Confluence
 Cloud basic-auth email/API token references, not request headers. Both the

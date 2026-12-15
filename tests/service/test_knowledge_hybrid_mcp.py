@@ -244,7 +244,7 @@ async def test_mcp_hybrid_promoted_snapshot_catalog_provenance_and_budget(knowle
     fixture = knowledge_mcp
     listed = await fixture.main.list_sources(headers=fixture.headers)
     assert [item["alias"] for item in listed] == ["code", "wiki"]
-    assert listed[0]["capabilities"] == ["graph", "literal_source"] and listed[0]["ready"]
+    assert listed[0]["capabilities"] == ["graph", "literal_source", "graph_diff"] and listed[0]["ready"]
     assert listed[1]["capabilities"] == ["hybrid_search"] and listed[1]["ready"]
     assert listed[1]["promoted_at"] and listed[1]["source_revision"] == "current-wiki"
     assert "not-for-serving" not in str(listed)

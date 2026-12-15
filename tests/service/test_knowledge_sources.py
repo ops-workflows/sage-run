@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from shared.lib import knowledge_source_serving
 from shared.lib.knowledge_source_publication import (
     KnowledgeSourcePublication,
     fail_knowledge_source_version,
@@ -16,6 +17,50 @@ from shared.lib.models import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_graph_diff_requires_exact_retained_head_and_compatible_baseline(db_session, tmp_path, monkeypatch):
+    source = KnowledgeSource(
+        canonical_alias="example",
+        repository_url="https://github.example.com/org/application.git",
+        default_ref="main",
+    )
+    db_session.add(source)
+    await db_session.flush()
+    base, head = [
+        KnowledgeSourceVersion(
+            source_id=source.id,
+            commit_sha=sha,
+            status="succeeded",
+            graphify_version="test",
+            extraction_config_hash="a" * 64,
+        )
+        for sha in ("1" * 40, "2" * 40)
+    ]
+    db_session.add_all([base, head])
+    await db_session.flush()
+    source.current_successful_version_id = head.id
+    await db_session.commit()
+    registry = knowledge_source_serving.KnowledgeSourceServingRegistry(cache_root=tmp_path, bucket="knowledge")
+    monkeypatch.setattr(registry, "authorize", lambda *_: None)
+    monkeypatch.setattr(
+        knowledge_source_serving,
+        "read_version_graph",
+        lambda source, version, **_: {"nodes": [{"id": version.commit_sha}], "links": []},
+    )
+    catalog = knowledge_source_serving.KnowledgeSourceCatalog(registry)
+
+    diff = await catalog.get_graph_diff(db_session, "reader", "example", base.commit_sha, head.commit_sha, head.id)
+    assert diff["base_version_id"] == str(base.id)
+    assert diff["counts"]["new_nodes"] == diff["counts"]["removed_nodes"] == 1
+    with pytest.raises(knowledge_source_serving.KnowledgeSourceServingError, match="compatible retained baseline"):
+        await catalog.get_graph_diff(db_session, "reader", "example", "3" * 40, head.commit_sha, head.id)
+    historical = await catalog.get_graph_diff(
+        db_session, "reader", "example", base.commit_sha, base.commit_sha, base.id
+    )
+    assert historical["status"] == "no_changes"
+    with pytest.raises(knowledge_source_serving.KnowledgeSourceServingError, match="retained successful version"):
+        await catalog.get_graph_diff(db_session, "reader", "example", base.commit_sha, head.commit_sha, base.id)
 
 
 async def test_persist_source_version_and_linked_run(db_session):

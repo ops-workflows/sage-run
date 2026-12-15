@@ -10,6 +10,7 @@ from typing import Annotated, Any
 import httpx
 from fastmcp import FastMCP
 from fastmcp.dependencies import CurrentHeaders
+from pydantic import Field
 from starlette.responses import JSONResponse
 
 from mcps.common import bootstrap_platform_env, get_env
@@ -20,6 +21,7 @@ from shared.lib.github_app import (
     github_repository_coordinates,
 )
 from shared.lib.platform_secrets import load_workflow_repo_github_connection
+from shared.lib.schedule_state import SCHEDULE_STATE_PATH, SCHEDULE_STATE_TOKEN_HEADER
 
 bootstrap_platform_env()
 
@@ -29,6 +31,46 @@ PLATFORM_CONFIG_FILE = get_env("PLATFORM_CONFIG_FILE", "/app/platform-config.yam
 AGE_IDENTITY = get_env("AGE_IDENTITY", "")
 
 mcp = FastMCP("Platform MCP Server")
+
+
+def _schedule_state_request(
+    method: str, headers: dict[str, str], payload: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    token = headers.get(SCHEDULE_STATE_TOKEN_HEADER.lower())
+    task_id = headers.get("x-task-id")
+    if not token or not task_id:
+        return {"status": "unauthorized"}
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            response = client.request(
+                method,
+                f"{GATEWAY_URL.rstrip('/')}{SCHEDULE_STATE_PATH}",
+                headers={"X-Task-Id": task_id, SCHEDULE_STATE_TOKEN_HEADER: token},
+                json=payload,
+            )
+        if response.status_code == 422:
+            return {"status": "invalid_state"}
+        if response.status_code in {200, 403, 409, 413}:
+            return response.json()
+    except (httpx.HTTPError, ValueError, RecursionError):
+        pass
+    return {"status": "unavailable"}
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+def get_schedule_state(headers: dict[str, str] = CurrentHeaders()) -> dict[str, Any]:
+    """Read the state object and revision of this running task's schedule."""
+    return _schedule_state_request("GET", headers)
+
+
+@mcp.tool(annotations={"destructiveHint": True})
+def replace_schedule_state(
+    expected_revision: Annotated[int, Field(strict=True, ge=0), "Revision returned by get_schedule_state."],
+    state: Annotated[dict[str, Any], "Complete replacement JSON object."],
+    headers: dict[str, str] = CurrentHeaders(),
+) -> dict[str, Any]:
+    """Replace this running task's schedule state only if the expected revision matches."""
+    return _schedule_state_request("PUT", headers, {"expected_revision": expected_revision, "state": state})
 
 
 def _github_headers(token: str) -> dict[str, str]:

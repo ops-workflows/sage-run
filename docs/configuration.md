@@ -416,6 +416,7 @@ fused using reciprocal rank fusion (RRF), not BM25.
 | `KNOWLEDGE_RERANK_TIMEOUT_SEC` | `3` | Rerank request timeout in seconds. |
 | `KNOWLEDGE_RERANK_CANDIDATES` | `20` | Maximum fused candidates sent to the reranker. |
 | `KNOWLEDGE_REQUIRE_EXPLICIT_SOURCE_GRANTS` | `false` | Require each workflow to declare `knowledge.sources` when enabled. |
+| `KNOWLEDGE_GRAPH_RETENTION_DAYS` | `0` | Minimum object-store history for successful code graphs in addition to the newest versions. Set this longer than the expected gap between comparisons. Does not extend the local cache or prevent a source deletion. |
 
 Configure these options in the mounted platform config below, identically for
 the indexer and Knowledge MCP. The API key falls back to `LLM_API_KEY` from the
