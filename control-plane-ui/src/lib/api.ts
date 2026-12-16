@@ -31,6 +31,24 @@ export async function apiFetch<T>(
 export interface UserInfo {
   userId: string;
   groups: string[];
+  signOutUrl?: string | null;
+}
+
+export function safeSignOutUrl(raw?: string | null): string | null {
+  const url = raw?.trim();
+  if (!url) return null;
+  if (url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\')) {
+    return url;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return url;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export async function fetchUserInfo(

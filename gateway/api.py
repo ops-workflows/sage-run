@@ -58,6 +58,7 @@ from shared.lib.platform_secrets import (
     load_confluence_connections,
     load_connector_instances,
     load_github_app_connections,
+    load_identity_sign_out_url,
     map_external_identity_groups,
 )
 from shared.lib.task_queue import archive_task, count_tasks, list_task_filter_options, list_tasks
@@ -124,6 +125,7 @@ class TaskListResponse(BaseModel):
 class UserInfoResponse(BaseModel):
     user_id: str = Field(serialization_alias="userId")
     groups: list[str]
+    sign_out_url: str | None = Field(default=None, serialization_alias="signOutUrl")
 
 
 class EncryptionKeyResponse(BaseModel):
@@ -1382,7 +1384,7 @@ def _validated_knowledge_source_values(payload: KnowledgeSourcePayload) -> dict[
 # ─── Agents ──────────────────────────────────────────────────────────
 
 
-@router.get("/user-info", response_model=UserInfoResponse)
+@router.get("/user-info", response_model=UserInfoResponse, response_model_exclude_none=True)
 async def get_user_info(request: Request) -> UserInfoResponse:
     user_id = request.headers.get("x-user-id", "").strip()
     if not user_id:
@@ -1390,7 +1392,8 @@ async def get_user_info(request: Request) -> UserInfoResponse:
 
     external_groups = [group.strip() for group in request.headers.get("x-user-groups", "").split(",") if group.strip()]
     groups = map_external_identity_groups(settings.platform_config_file, external_groups)
-    return UserInfoResponse(user_id=user_id, groups=groups)
+    sign_out_url = load_identity_sign_out_url(settings.platform_config_file)
+    return UserInfoResponse(user_id=user_id, groups=groups, sign_out_url=sign_out_url)
 
 
 @router.get("/agents", response_model=list[AgentResponse])

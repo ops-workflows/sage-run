@@ -312,6 +312,38 @@ def map_external_identity_groups(path: str, external_groups: list[str]) -> list[
     return mapped
 
 
+def load_identity_sign_out_url(path: str) -> str | None:
+    """Return a validated optional sign-out URL configured under ``identity.sign_out_url``."""
+    data = _read_platform_file(path)
+    identity = data.get("identity")
+    if identity is None:
+        return None
+    if not isinstance(identity, dict):
+        logger.warning("Platform config file has no valid 'identity' mapping: %s", path)
+        return None
+
+    raw_url = identity.get("sign_out_url")
+    if raw_url is None:
+        return None
+    if not isinstance(raw_url, str):
+        logger.warning("Platform config file has non-string 'identity.sign_out_url': %s", path)
+        return None
+
+    url = raw_url.strip()
+    if not url:
+        return None
+
+    # Allow root-relative proxy paths (not protocol-relative //host) or explicit http(s) URLs.
+    if url.startswith("/") and not url.startswith("//") and not url.startswith("/\\"):
+        return url
+    parsed = urlsplit(url)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return url
+
+    logger.warning("Ignoring unsafe or invalid 'identity.sign_out_url' in %s", path)
+    return None
+
+
 def load_platform_env(path: str, *, identity: str | None = None) -> dict[str, str]:
     """Load plain config and encrypted secrets from a repo file.
 

@@ -150,6 +150,31 @@ async def test_user_info_returns_not_found_without_user_header(async_engine, fix
 
 
 @pytest.mark.asyncio
+async def test_user_info_includes_configured_sign_out_url(
+    async_engine, fixture_workflows_dir: Path, monkeypatch, tmp_path
+) -> None:
+    from shared.lib.config import settings
+
+    sign_out_url = "/oauth2/sign_out?rd=https%3A%2F%2Flogin.microsoftonline.com%2Ftenant%2Foauth2%2Fv2.0%2Flogout"
+    config = tmp_path / "platform-config.yaml"
+    config.write_text(
+        yaml.safe_dump({"identity": {"sign_out_url": sign_out_url}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "platform_config_file", str(config))
+
+    async with await _make_client(fixture_workflows_dir) as client:
+        response = await client.get("/api/user-info", headers={"X-User-Id": "alice@example.com"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "userId": "alice@example.com",
+        "groups": [],
+        "signOutUrl": sign_out_url,
+    }
+
+
+@pytest.mark.asyncio
 async def test_message_reply_endpoint_returns_websocket_ingested_reply(
     async_engine, fixture_workflows_dir: Path, db_session
 ) -> None:
