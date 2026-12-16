@@ -14,8 +14,9 @@ from sage_run.local import deployment_settings, workflow_mcps
 from shared.lib.connections import ConnectionConfigError, parse_connections, resolve_workflow_connections
 from shared.lib.platform_config import deep_merge, read_yaml_mapping, secrets_not_overridden
 from shared.lib.plugin_validation import validate_plugin_dir
+from shared.lib.schedule_state import SCHEDULE_STATE_TOKEN_ENV
 
-# Variables the platform sets for every task, available to .mcp.json headers.
+# Variables reserved by the platform and available to .mcp.json headers.
 RUNTIME_VARIABLES = {
     "TASK_ID",
     "TASK_PROMPT",
@@ -30,6 +31,7 @@ RUNTIME_VARIABLES = {
     "HINDSIGHT_URL",
     "GATEWAY_EVENT_URL",
     "EVENT_COLLECTOR_URL",
+    SCHEDULE_STATE_TOKEN_ENV,
 }
 _VARIABLE_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SAGE_RUN_SPEC = re.compile(r"^sage-run(?:\[[A-Za-z0-9_,-]+\])?(.*)$")

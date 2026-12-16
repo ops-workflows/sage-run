@@ -421,6 +421,12 @@ Configure these options in the mounted platform config below, identically for
 the indexer and Knowledge MCP. The API key falls back to `LLM_API_KEY` from the
 instance Secret. Set a verified positive dimension before hybrid indexing;
 `0` is deliberately unconfigured. Hindsight's embedding settings are separate.
+
+Set `KNOWLEDGE_GRAPH_RETENTION_DAYS` via `deployment.env` to preserve successful
+code graphs in object storage in addition to the newest versions. The
+session-manager's housekeeping enforces it; `0` (default) disables the time-based
+window. Set it longer than the expected gap between comparisons. It does not
+extend the local cache or prevent source deletion.
 Do not put plaintext API keys in Helm values or print rendered Secret data.
 
 Mounted `platform-config.yaml` supports the following canonical snake_case

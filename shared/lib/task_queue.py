@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import secrets
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from sqlalchemy import case, func, literal, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.lib.models import Agent, Approval, Session, SessionEvent, Task, TaskEvent
+from shared.lib.schedule_state import schedule_state_token_digest
 from shared.lib.workflow_paths import find_workflow_package
 
 logger = logging.getLogger(__name__)
@@ -109,6 +111,7 @@ async def create_task(
     message_channel: str | None = None,
     message_thread: str | None = None,
     dedupe_keys: Sequence[str] = (),
+    schedule_id: uuid.UUID | None = None,
 ) -> Task:
     """Create a new queued task."""
     message_channel, metadata = await _normalize_message_route(
@@ -124,6 +127,7 @@ async def create_task(
         message_channel=message_channel,
         message_thread=message_thread,
         dedupe_keys=list(dedupe_keys) or None,
+        schedule_id=schedule_id,
     )
     session.add(task)
     await session.flush()
@@ -276,6 +280,7 @@ async def dequeue_task(
             .where(Task.status.in_(RUNNABLE_STATUSES), Task.archived_at.is_(None))
             .limit(1)
             .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
         )
         if workflow:
             query = query.where(Task.workflow == workflow)
@@ -305,6 +310,10 @@ async def dequeue_task(
                 continue
 
         prior_status = task.status
+        starts_runtime = prior_status == "queued" or not task.container_id
+        token = secrets.token_urlsafe(32) if starts_runtime and task.schedule_id else None
+        if starts_runtime:
+            task.schedule_state_token_digest = schedule_state_token_digest(token) if token else None
         now = datetime.now(UTC)
         for column, value in wait_finished_updates(task, now).items():
             setattr(task, column, value)
@@ -320,6 +329,7 @@ async def dequeue_task(
             )
         )
         await session.commit()
+        task.schedule_state_token = token
         logger.info("Dequeued task %s (workflow=%s)", task.id, task.workflow)
         return task
 

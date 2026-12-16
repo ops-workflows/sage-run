@@ -33,6 +33,7 @@ from shared.lib.message_bus import post_channel_message
 from shared.lib.models import Session, SessionEvent, Task
 from shared.lib.platform_config import load_platform_config
 from shared.lib.platform_secrets import load_platform_env, load_platform_runtime_env
+from shared.lib.schedule_state import SCHEDULE_STATE_SNAPSHOT_ENV, SCHEDULE_STATE_TOKEN_ENV
 from shared.lib.task_queue import complete_task
 from shared.lib.workflow_bundles import WorkflowRepoMetadata, build_workflow_bundle
 from shared.lib.workflow_paths import configured_workflow_roots
@@ -352,6 +353,10 @@ async def spawn_agent_session(task: Task) -> RuntimeHandle | None:
         # The runtime hides every injected secret from sandboxed Bash.
         secret_names = set(secrets if isinstance(secrets, dict) else {}) | connection_secret_names(connections)
         environment[SECRET_ENV_NAMES_VAR] = ",".join(sorted(secret_names))
+        environment.pop(SCHEDULE_STATE_TOKEN_ENV, None)
+        environment.pop(SCHEDULE_STATE_SNAPSHOT_ENV, None)
+        if task.schedule_state_token:
+            environment[SCHEDULE_STATE_TOKEN_ENV] = task.schedule_state_token
 
         bundle_path, bundle_uri, bundle_checksum = _resolve_workflow_bundle(task.workflow, release=release)
 

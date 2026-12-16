@@ -302,7 +302,7 @@ async def test_knowledge_mcp_hydrates_minio_bundle_and_serves_source(
         assert entry["version_id"] == str(version.id)
         assert entry["status"] == "ready" and entry["ready"] is True
         assert entry["source_kind"] == "github" and entry["index_kind"] == "code_graph"
-        assert entry["capabilities"] == ["graph", "literal_source"]
+        assert entry["capabilities"] == ["graph", "literal_source", "graph_diff"]
         assert entry["suspended"] is False
         assert queried.data["status"] == "matched"
         assert queried.data["commit_sha"] == version.commit_sha

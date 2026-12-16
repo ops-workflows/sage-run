@@ -30,6 +30,72 @@ from runtime.session_entrypoint import (  # noqa: E402
 )
 
 
+@pytest.mark.asyncio
+async def test_schedule_snapshot_is_only_loaded_for_an_authenticated_runtime(monkeypatch):
+    import httpx
+
+    from shared.lib.schedule_state import SCHEDULE_STATE_SNAPSHOT_ENV
+
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(
+            200, json={"status": "ok", "schedule_name": "daily", "revision": 1, "state": {"cursor": "checkpoint"}}
+        )
+
+    monkeypatch.setenv(SCHEDULE_STATE_SNAPSHOT_ENV, "forged")
+    monkeypatch.setattr(session_entrypoint, "_SCHEDULE_STATE_TOKEN", "")
+    await session_entrypoint._load_schedule_state_snapshot()
+    assert SCHEDULE_STATE_SNAPSHOT_ENV not in os.environ
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr(session_entrypoint, "_http_client", client)
+        monkeypatch.setattr(session_entrypoint, "_SCHEDULE_STATE_TOKEN", "auth-fixture")
+        await session_entrypoint._load_schedule_state_snapshot()
+    assert len(calls) == 1
+    assert calls[0].headers["x-schedule-token"] == "auth-fixture"
+    assert calls[0].headers["x-task-id"] == session_entrypoint.TASK_ID
+    assert json.loads(os.environ[SCHEDULE_STATE_SNAPSHOT_ENV]) == {
+        "status": "ok",
+        "schedule_name": "daily",
+        "revision": 1,
+        "state": {"cursor": "checkpoint"},
+    }
+
+
+def test_scheduled_attempt_credential_cannot_be_masked_in_shell(tmp_path, monkeypatch):
+    from shared.lib.schedule_state import SCHEDULE_STATE_TOKEN_ENV
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "sandbox": {
+                    "enabled": True,
+                    "allowUnsandboxedCommands": True,
+                    "excludedCommands": ["env"],
+                    "credentials": {"envVars": [{"name": SCHEDULE_STATE_TOKEN_ENV, "mode": "mask"}]},
+                }
+            }
+        )
+    )
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"platform": {"headers": {"X-Schedule-Token": "${TASK_SCHEDULE_TOKEN}"}}}})
+    )
+    monkeypatch.setattr(session_entrypoint, "PLUGIN_DIR", tmp_path)
+    monkeypatch.setattr(session_entrypoint, "CLAUDE_SETTINGS_PATH", settings_path)
+    monkeypatch.setattr(session_entrypoint, "_SCHEDULE_STATE_TOKEN", "auth-fixture")
+    session_entrypoint._apply_secret_credential_denies()
+    sandbox = json.loads(settings_path.read_text())["sandbox"]
+    entries = sandbox["credentials"]["envVars"]
+    assert [entry for entry in entries if entry["name"] == SCHEDULE_STATE_TOKEN_ENV] == [
+        {"name": SCHEDULE_STATE_TOKEN_ENV, "mode": "deny"},
+    ]
+    assert sandbox["allowUnsandboxedCommands"] is False
+    assert sandbox["failIfUnavailable"] is True
+    assert "excludedCommands" not in sandbox
+
+
 def test_discovered_secrets_become_sorted_deny_entries():
     out = _build_credential_envvars(
         discovered_names={"CRM_TOKEN", "JIRA_TOKEN", "PLATFORM_TOKEN"},
@@ -135,21 +201,30 @@ def test_explicit_weaker_nested_sandbox_remains_fail_closed(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_run_agent_session_passes_project_mcp_config_and_cli_path_to_sdk(tmp_path, monkeypatch):
-    (tmp_path / ".mcp.json").write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "external_crm": {"type": "http", "url": "http://mcp-external-crm:8102/mcp"},
-                    "jira": {"type": "http", "url": "http://mcp-jira:8106/mcp"},
-                }
-            }
-        )
-    )
+@pytest.mark.parametrize(
+    ("capability", "sandbox_enabled"),
+    [("", False), ("auth-fixture", True), ("auth-fixture", False)],
+)
+async def test_run_agent_session_passes_project_mcp_config_and_cli_path_to_sdk(
+    tmp_path, monkeypatch, caplog, capability, sandbox_enabled
+):
+    servers = {
+        "external_crm": {"type": "http", "url": "http://mcp-external-crm:8102/mcp"},
+        "jira": {"type": "http", "url": "http://mcp-jira:8106/mcp"},
+        "platform": {
+            "type": "http",
+            "url": "http://mcp-platform:8105/mcp",
+            "headers": {"X-Schedule-Token": "${TASK_SCHEDULE_TOKEN}"},
+        },
+    }
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
     claude_settings_path = tmp_path / ".claude" / "settings.json"
     claude_settings_path.parent.mkdir(parents=True, exist_ok=True)
-    claude_settings_path.write_text(json.dumps({"agent": "platform-test-coordinator"}))
+    claude_settings_path.write_text(
+        json.dumps({"agent": "platform-test-coordinator", "sandbox": {"enabled": sandbox_enabled}})
+    )
 
+    monkeypatch.setattr(session_entrypoint, "_SCHEDULE_STATE_TOKEN", capability)
     monkeypatch.setattr(session_entrypoint, "PLUGIN_DIR", tmp_path)
     monkeypatch.setattr(session_entrypoint, "CLAUDE_SETTINGS_PATH", claude_settings_path)
     monkeypatch.setattr(session_entrypoint, "MAX_TURNS", 1)
@@ -166,6 +241,7 @@ async def test_run_agent_session_passes_project_mcp_config_and_cli_path_to_sdk(t
         captured["cwd"] = options.cwd
         captured["cli_path"] = options.cli_path
         captured["extra_args"] = dict(options.extra_args)
+        captured["env"] = options.env
         if False:
             yield None
 
@@ -185,16 +261,13 @@ async def test_run_agent_session_passes_project_mcp_config_and_cli_path_to_sdk(t
 
     await session_entrypoint.run_agent_session({}, {})
 
+    assert ("Schedule state token withheld" in caplog.text) == bool(capability and not sandbox_enabled)
     assert captured == {
-        "mcp_servers": {
-            "mcpServers": {
-                "external_crm": {"type": "http", "url": "http://mcp-external-crm:8102/mcp"},
-                "jira": {"type": "http", "url": "http://mcp-jira:8106/mcp"},
-            }
-        },
+        "mcp_servers": {"mcpServers": servers},
         "cwd": str(tmp_path),
         "cli_path": "/usr/local/bin/claude",
         "extra_args": {"agent": "platform-test-coordinator"},
+        "env": {"TASK_SCHEDULE_TOKEN": capability if sandbox_enabled else ""},
     }
 
 

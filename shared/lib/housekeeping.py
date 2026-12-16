@@ -300,6 +300,8 @@ async def prune_knowledge_source_history(
 ) -> tuple[int, int, list[str]]:
     """Keep recent source history while preserving active and promoted indexes."""
     keep = max(0, int(keep_latest))
+    graph_history_days = settings.knowledge_graph_retention_days
+    graph_history_cutoff = datetime.now(UTC) - timedelta(days=graph_history_days)
     source_ids = list((await session.execute(select(KnowledgeSource.id))).scalars())
     unlocked_source_ids: list[uuid.UUID] = []
     version_ids: list[uuid.UUID] = []
@@ -332,6 +334,13 @@ async def prune_knowledge_source_history(
 
         for version in versions:
             if version.id in retained_version_ids or version.status in {"pending", "running"}:
+                continue
+            if (
+                graph_history_days > 0
+                and version.index_kind == "code_graph"
+                and version.status == "succeeded"
+                and (version.finished_at or version.created_at) >= graph_history_cutoff
+            ):
                 continue
             artifact_keys = [key for key in (version.artifact_keys or {}).values() if isinstance(key, str) and key]
             if artifact_keys:

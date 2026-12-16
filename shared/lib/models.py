@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import ClassVar
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -37,6 +39,7 @@ class Task(Base):
         Index("idx_tasks_workflow", "workflow"),
         Index("idx_tasks_created", "created"),
         Index("idx_tasks_dedupe_keys", "dedupe_keys", postgresql_using="gin"),
+        Index("idx_tasks_schedule", "schedule_id", postgresql_where=text("schedule_id IS NOT NULL")),
         {"schema": "task_queue"},
     )
 
@@ -61,6 +64,11 @@ class Task(Base):
     )
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     task_metadata: Mapped[dict] = mapped_column("metadata", JSONB, nullable=False, default=dict)
+    schedule_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("control_plane.schedules.id", name="fk_tasks_schedule", ondelete="SET NULL")
+    )
+    schedule_state_token_digest: Mapped[str | None] = mapped_column(Text)
+    schedule_state_token: ClassVar[str | None] = None  # Transient; handed only to the new runtime.
     channel: Mapped[str | None] = mapped_column(Text)
     initiator: Mapped[str | None] = mapped_column(Text)
     message_channel: Mapped[str | None] = mapped_column(Text)
@@ -221,7 +229,10 @@ class Approval(Base):
 
 class Schedule(Base):
     __tablename__ = "schedules"
-    __table_args__ = {"schema": "control_plane"}
+    __table_args__ = (
+        CheckConstraint("jsonb_typeof(state) = 'object'", name="ck_schedules_state_object"),
+        {"schema": "control_plane"},
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     agent_id: Mapped[uuid.UUID] = mapped_column(
@@ -233,6 +244,8 @@ class Schedule(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_run: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_run: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    state_revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     created: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
     agent: Mapped[Agent] = relationship("Agent", back_populates="schedules")

@@ -9,7 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from shared.lib.knowledge_source_cache import KnowledgeSourceHydrationError, hydrate_knowledge_source
+from shared.lib.knowledge_source_cache import (
+    KnowledgeSourceHydrationError,
+    hydrate_knowledge_source,
+    read_version_graph,
+)
 from tests.unit.test_knowledge_source_publication import LocalObjectStore, _bundle
 
 pytestmark = pytest.mark.unit
@@ -126,3 +130,16 @@ def test_persistent_cache_reuse_rehydrates_locally_tampered_artifacts(tmp_path: 
 
     assert '"nodes"' in reused.graph_path.read_text(encoding="utf-8")
     assert (reused.source_root / "app.py").read_text(encoding="utf-8").startswith("def main")
+
+
+def test_read_retained_graph_checks_current_scope_without_needing_source_archive(tmp_path: Path) -> None:
+    source, version, store = _published_version(tmp_path)
+    source.current_successful_version_id = uuid.uuid4()
+    (store.root / "knowledge" / version.artifact_keys["source"]).unlink()
+
+    graph = read_version_graph(source, version, bucket="knowledge", object_store=store)
+    assert graph["nodes"][0]["source_file"] == "app.py"
+
+    source.exclude_paths = ["app.py"]
+    with pytest.raises(KnowledgeSourceHydrationError, match="scope does not match"):
+        read_version_graph(source, version, bucket="knowledge", object_store=store)

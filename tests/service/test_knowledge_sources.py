@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text
 
+from shared.lib import knowledge_source_serving
 from shared.lib.knowledge_source_publication import (
     KnowledgeSourcePublication,
     fail_knowledge_source_version,
@@ -16,6 +18,62 @@ from shared.lib.models import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_graph_diff_requires_exact_retained_head_and_compatible_baseline(
+    db_session, async_engine, tmp_path, monkeypatch
+):
+    source = KnowledgeSource(
+        canonical_alias="example",
+        repository_url="https://github.example.com/org/application.git",
+        default_ref="main",
+    )
+    db_session.add(source)
+    await db_session.flush()
+    base, head = [
+        KnowledgeSourceVersion(
+            source_id=source.id,
+            commit_sha=sha,
+            status="succeeded",
+            graphify_version="test",
+            extraction_config_hash="a" * 64,
+        )
+        for sha in ("1" * 40, "2" * 40)
+    ]
+    db_session.add_all([base, head])
+    await db_session.flush()
+    source.current_successful_version_id = head.id
+    await db_session.commit()
+    base_sha, base_id = base.commit_sha, base.id
+    head_sha, head_id = head.commit_sha, head.id
+    registry = knowledge_source_serving.KnowledgeSourceServingRegistry(cache_root=tmp_path, bucket="knowledge")
+    monkeypatch.setattr(registry, "authorize", lambda *_: None)
+    monkeypatch.setattr(
+        knowledge_source_serving,
+        "read_version_graph",
+        lambda source, version, **_: {"nodes": [{"id": version.commit_sha}], "links": []},
+    )
+    catalog = knowledge_source_serving.KnowledgeSourceCatalog(registry)
+
+    describe = knowledge_source_serving._describe_graph_diff
+
+    def describe_after_release(*args, **kwargs):
+        assert not db_session.in_transaction()
+        return describe(*args, **kwargs)
+
+    monkeypatch.setattr(knowledge_source_serving, "_describe_graph_diff", describe_after_release)
+    async with async_engine.begin() as other_reader:
+        lock_key = int.from_bytes(source.id.bytes[:8], byteorder="big", signed=True)
+        await other_reader.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": lock_key})
+        diff = await catalog.get_graph_diff(db_session, "reader", "example", base_sha, head_sha, head_id)
+    assert diff["base_version_id"] == str(base_id)
+    assert diff["counts"]["new_nodes"] == diff["counts"]["removed_nodes"] == 1
+    with pytest.raises(knowledge_source_serving.KnowledgeSourceServingError, match="compatible retained baseline"):
+        await catalog.get_graph_diff(db_session, "reader", "example", "3" * 40, head_sha, head_id)
+    historical = await catalog.get_graph_diff(db_session, "reader", "example", base_sha, base_sha, base_id)
+    assert historical["status"] == "no_changes"
+    with pytest.raises(knowledge_source_serving.KnowledgeSourceServingError, match="retained successful version"):
+        await catalog.get_graph_diff(db_session, "reader", "example", base_sha, head_sha, base_id)
 
 
 async def test_persist_source_version_and_linked_run(db_session):

@@ -76,6 +76,7 @@ async def _schedule_job_handler(agent_name: str, schedule_name: str, prompt: str
             prompt=prompt,
             channel="schedule",
             message_channel=message_channel,
+            schedule_id=sched.id,
             metadata={
                 "schedule": schedule_name,
                 "triggered_by": "scheduler",

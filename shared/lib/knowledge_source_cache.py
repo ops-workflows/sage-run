@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import tarfile
+import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,14 +88,32 @@ def hydrate_knowledge_source(
     )
 
 
+def read_version_graph(
+    source: KnowledgeSource,
+    version: KnowledgeSourceVersion,
+    *,
+    bucket: str,
+    object_store: ObjectStore | None = None,
+) -> dict[str, Any]:
+    """Verify one retained graph against the current source identity without hydrating its source archive."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)
+        store = object_store or get_object_store()
+        _download_serving_artifacts(store, bucket, version, path, artifacts=("manifest", "graph"))
+        _validate_downloaded_artifacts(source, version, path, verify_source_archive=False)
+        return _load_json(path / "graph.json")
+
+
 def _download_serving_artifacts(
     store: ObjectStore,
     bucket: str,
     version: KnowledgeSourceVersion,
     destination: Path,
+    *,
+    artifacts: tuple[str, ...] = _SERVING_ARTIFACTS,
 ) -> None:
     file_names = {"manifest": "manifest.json", "graph": "graph.json", "source": "source.tar.zst"}
-    for name in _SERVING_ARTIFACTS:
+    for name in artifacts:
         key = version.artifact_keys.get(name)
         if not isinstance(key, str) or not key or Path(key).name != file_names[name]:
             raise KnowledgeSourceHydrationError(f"Knowledge Source version has no valid {name} artifact key")
@@ -108,6 +127,8 @@ def _validate_downloaded_artifacts(
     source: KnowledgeSource,
     version: KnowledgeSourceVersion,
     version_dir: Path,
+    *,
+    verify_source_archive: bool = True,
 ) -> dict[str, Any]:
     manifest = _load_json(version_dir / "manifest.json")
     identity = manifest.get("source")
@@ -126,6 +147,8 @@ def _validate_downloaded_artifacts(
     if not isinstance(artifacts, dict):
         raise KnowledgeSourceHydrationError("Knowledge Source manifest has no artifact metadata")
     for name, file_name in (("graph", "graph.json"), ("source", "source.tar.zst")):
+        if name == "source" and not verify_source_archive:
+            continue
         entry = artifacts.get(name)
         path = version_dir / file_name
         if not isinstance(entry, dict) or entry.get("file") != file_name:
