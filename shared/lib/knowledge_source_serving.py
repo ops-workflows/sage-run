@@ -311,11 +311,39 @@ class KnowledgeSourceCatalog:
         if offset < 0:
             raise ValueError("Graph diff offset must be nonnegative")
         limit = _bounded_limit(limit, maximum=100)
+
+        async with session.begin():
+            source, base, head = await self._retained_graph_versions(
+                session, alias, base_sha, head_sha, head_version_id
+            )
+
+            def read_graphs() -> tuple[dict[str, Any], dict[str, Any]]:
+                options = {"bucket": self.registry.bucket, "object_store": self.registry.object_store}
+                head_graph = read_version_graph(source, head, **options)
+                base_graph = head_graph if base is head else read_version_graph(source, base, **options)
+                return base_graph, head_graph
+
+            base_graph, head_graph = await asyncio.to_thread(read_graphs)
+            base_version_id = str(base.id)
+
+        result = await asyncio.to_thread(_describe_graph_diff, base_graph, head_graph, offset=offset, limit=limit)
+        return {
+            "source": alias,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "base_version_id": base_version_id,
+            "head_version_id": str(head_version_id),
+            **result,
+        }
+
+    async def _retained_graph_versions(
+        self, session: AsyncSession, alias: str, base_sha: str, head_sha: str, head_version_id: uuid.UUID
+    ) -> tuple[KnowledgeSource, KnowledgeSourceVersion, KnowledgeSourceVersion]:
         source_id = await session.scalar(select(KnowledgeSource.id).where(KnowledgeSource.canonical_alias == alias))
         if source_id is None:
             raise KnowledgeSourceServingError("Knowledge Source is unavailable")
         locked = await session.scalar(
-            text("SELECT pg_try_advisory_xact_lock(:lock_key)"),
+            text("SELECT pg_try_advisory_xact_lock_shared(:lock_key)"),
             {"lock_key": int.from_bytes(source_id.bytes[:8], byteorder="big", signed=True)},
         )
         if not locked:
@@ -356,22 +384,7 @@ class KnowledgeSourceCatalog:
         )
         if base is None:
             raise KnowledgeSourceServingError("No compatible retained baseline exists for the requested commit")
-
-        def compare() -> dict[str, Any]:
-            options = {"bucket": self.registry.bucket, "object_store": self.registry.object_store}
-            head_graph = read_version_graph(source, head, **options)
-            base_graph = head_graph if base is head else read_version_graph(source, base, **options)
-            return _describe_graph_diff(base_graph, head_graph, offset=offset, limit=limit)
-
-        result = await asyncio.to_thread(compare)
-        return {
-            "source": alias,
-            "base_sha": base_sha,
-            "head_sha": head_sha,
-            "base_version_id": str(base.id),
-            "head_version_id": str(head.id),
-            **result,
-        }
+        return source, base, head
 
 
 def _describe_graph_diff(base: dict[str, Any], head: dict[str, Any], *, offset: int, limit: int) -> dict[str, Any]:

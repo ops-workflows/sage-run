@@ -83,6 +83,7 @@ async def test_prune_knowledge_source_history_keeps_latest_versions_and_runs(db_
             extraction_config_hash=f"{index:064x}",
             artifact_keys={"graph": f"knowledge-sources/application/{index}/graph.json"},
             created_at=anchor + timedelta(minutes=index),
+            finished_at=datetime.now(UTC) + timedelta(minutes=1) if index == 0 else None,
         )
         db_session.add(version)
         await db_session.flush()

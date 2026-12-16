@@ -1742,7 +1742,10 @@ async def run_agent_session(secret_env: dict[str, str], progress_state: dict[str
         options.mcp_servers = project_mcp_servers
         if _uses_schedule_token(project_mcp_servers):
             sandbox = _load_claude_settings().get("sandbox")
-            token = _SCHEDULE_STATE_TOKEN if isinstance(sandbox, dict) and sandbox.get("enabled") else ""
+            sandbox_enabled = isinstance(sandbox, dict) and sandbox.get("enabled")
+            if _SCHEDULE_STATE_TOKEN and not sandbox_enabled:
+                logger.warning("Schedule state token withheld because the workflow sandbox is not enabled")
+            token = _SCHEDULE_STATE_TOKEN if sandbox_enabled else ""
             options.env = {**options.env, SCHEDULE_STATE_TOKEN_ENV: token}
 
     # Launch with the coordinator agent declared in settings.json ("agent": ...).

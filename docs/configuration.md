@@ -416,12 +416,17 @@ fused using reciprocal rank fusion (RRF), not BM25.
 | `KNOWLEDGE_RERANK_TIMEOUT_SEC` | `3` | Rerank request timeout in seconds. |
 | `KNOWLEDGE_RERANK_CANDIDATES` | `20` | Maximum fused candidates sent to the reranker. |
 | `KNOWLEDGE_REQUIRE_EXPLICIT_SOURCE_GRANTS` | `false` | Require each workflow to declare `knowledge.sources` when enabled. |
-| `KNOWLEDGE_GRAPH_RETENTION_DAYS` | `0` | Minimum object-store history for successful code graphs in addition to the newest versions. Set this longer than the expected gap between comparisons. Does not extend the local cache or prevent a source deletion. |
 
 Configure these options in the mounted platform config below, identically for
 the indexer and Knowledge MCP. The API key falls back to `LLM_API_KEY` from the
 instance Secret. Set a verified positive dimension before hybrid indexing;
 `0` is deliberately unconfigured. Hindsight's embedding settings are separate.
+
+Set `KNOWLEDGE_GRAPH_RETENTION_DAYS` via `deployment.env` to preserve successful
+code graphs in object storage in addition to the newest versions. The
+session-manager's housekeeping enforces it; `0` (default) disables the time-based
+window. Set it longer than the expected gap between comparisons. It does not
+extend the local cache or prevent source deletion.
 Do not put plaintext API keys in Helm values or print rendered Secret data.
 
 Mounted `platform-config.yaml` supports the following canonical snake_case

@@ -206,7 +206,7 @@ def test_explicit_weaker_nested_sandbox_remains_fail_closed(tmp_path, monkeypatc
     [("", False), ("auth-fixture", True), ("auth-fixture", False)],
 )
 async def test_run_agent_session_passes_project_mcp_config_and_cli_path_to_sdk(
-    tmp_path, monkeypatch, capability, sandbox_enabled
+    tmp_path, monkeypatch, caplog, capability, sandbox_enabled
 ):
     servers = {
         "external_crm": {"type": "http", "url": "http://mcp-external-crm:8102/mcp"},
@@ -261,6 +261,7 @@ async def test_run_agent_session_passes_project_mcp_config_and_cli_path_to_sdk(
 
     await session_entrypoint.run_agent_session({}, {})
 
+    assert ("Schedule state token withheld" in caplog.text) == bool(capability and not sandbox_enabled)
     assert captured == {
         "mcp_servers": {"mcpServers": servers},
         "cwd": str(tmp_path),
