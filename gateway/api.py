@@ -1327,7 +1327,13 @@ def _validated_knowledge_source_values(payload: KnowledgeSourcePayload) -> dict[
             raise HTTPException(status_code=422, detail="credential_ref must name a configured Confluence connection")
         config = payload.source_config
         roots = config.root_pages if config.root_pages is not None else config.root_page_ids
-        root_ids = sorted({_confluence_root_page_id(root, connection.base_url) for root in roots})
+        root_ids = set()
+        root_urls = {}
+        for root in roots:
+            page_id = _confluence_root_page_id(root, connection.base_url)
+            root_ids.add(page_id)
+            if root.strip() != page_id:
+                root_urls[page_id] = root.strip()
         return {
             **common,
             "canonical_alias": payload.canonical_alias,
@@ -1337,7 +1343,8 @@ def _validated_knowledge_source_values(payload: KnowledgeSourcePayload) -> dict[
             "include_paths": [],
             "exclude_paths": [],
             "source_config": {
-                "root_page_ids": root_ids,
+                "root_page_ids": sorted(root_ids),
+                **({"root_page_urls": root_urls} if root_urls else {}),
                 "include_descendants": config.include_descendants,
                 "body_format": "storage",
                 "lexical_config": config.lexical_config,
@@ -2360,6 +2367,19 @@ async def update_knowledge_source(source_id: uuid.UUID, payload: KnowledgeSource
             raise HTTPException(status_code=422, detail="canonical_alias is immutable; create a new source")
         values["canonical_alias"] = source.canonical_alias
         values["display_name"] = values["display_name"] or source.display_name or source.canonical_alias
+        if (
+            isinstance(payload, ConfluenceKnowledgeSourceWriteRequest)
+            and payload.source_config.root_page_ids is not None
+            and values["credential_ref"] == source.credential_ref
+        ):
+            previous_urls = (source.source_config or {}).get("root_page_urls", {})
+            root_urls = {
+                page_id: previous_urls[page_id]
+                for page_id in values["source_config"]["root_page_ids"]
+                if page_id in previous_urls
+            }
+            if root_urls:
+                values["source_config"]["root_page_urls"] = root_urls
         sensitive_change = values["credential_ref"] != source.credential_ref or (
             values["source_config"].get("root_page_ids") != (source.source_config or {}).get("root_page_ids")
             if source.source_kind == "confluence"

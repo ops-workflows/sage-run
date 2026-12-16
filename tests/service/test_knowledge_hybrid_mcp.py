@@ -416,6 +416,20 @@ async def test_actual_budget_counts_each_async_call_once(knowledge_mcp, monkeypa
     assert len(fixture.requests) == 1
 
 
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        ("explain_node", {"concept": "Handler"}),
+        ("shortest_path", {"source_concept": "Handler", "target_concept": "Client"}),
+        ("search_symbols", {"query": "Handler"}),
+    ],
+)
+async def test_graph_followups_reject_stale_snapshot(knowledge_mcp, tool, arguments):
+    fixture = knowledge_mcp
+    with pytest.raises(KnowledgeSourceServingError, match="version changed"):
+        getattr(fixture.main, tool)("code", **arguments, expected_version_id=str(uuid.uuid4()), headers=fixture.headers)
+
+
 async def test_refresh_hydrates_only_live_graph_and_retains_it_on_transient_failure(knowledge_mcp, monkeypatch):
     import shared.lib.knowledge_source_serving as serving
 

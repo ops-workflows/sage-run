@@ -477,6 +477,18 @@ export function mockKnowledgeSourceWrite(
           return pageIds[0];
         throw new Error('Use a supported Confluence page URL or numeric ID');
       });
+      const previousUrls =
+        config.root_page_ids !== undefined &&
+        previous?.source_kind === 'confluence' &&
+        previous.credential_ref === common.credential_ref
+          ? (previous.source_config.root_page_urls ?? {})
+          : {};
+      const urls: Record<string, string> = {};
+      for (const [index, id] of ids.entries()) {
+        const value = roots[index].trim();
+        if (value !== id) urls[id] = value;
+        else if (previousUrls[id]) urls[id] = previousUrls[id];
+      }
       source = {
         ...common,
         source_kind: 'confluence',
@@ -487,6 +499,7 @@ export function mockKnowledgeSourceWrite(
         exclude_paths: [],
         source_config: {
           root_page_ids: [...new Set(ids)].sort(),
+          ...(Object.keys(urls).length ? { root_page_urls: urls } : {}),
           include_descendants:
             config.include_descendants === undefined
               ? true

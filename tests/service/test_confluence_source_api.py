@@ -75,6 +75,7 @@ async def test_confluence_normalized_source_and_redacted_connections(source_clie
     source = response.json()
     assert source["source_config"] == {
         "root_page_ids": ["123"],
+        **({"root_page_urls": {"123": root}} if root != "123" else {}),
         "include_descendants": True,
         "body_format": "storage",
         "lexical_config": "simple",
@@ -107,7 +108,9 @@ async def test_data_center_page_urls_resolve_against_context_path(source_client,
     payload["source_config"]["root_pages"] = [root]
     response = await source_client.post("/api/platform/knowledge-sources", json=payload)
     assert response.status_code == 201, response.text
-    assert response.json()["source_config"]["root_page_ids"] == ["123"]
+    config = response.json()["source_config"]
+    assert config["root_page_ids"] == ["123"]
+    assert config["root_page_urls"] == {"123": root}
 
 
 @pytest.mark.parametrize(
@@ -233,6 +236,24 @@ async def test_root_change_suspends_serving_and_alias_remains_stable(source_clie
     assert updated.json()["canonical_alias"] == source["canonical_alias"]
     assert updated.json()["serving_suspended_at"] is not None
     assert "successful sync" in updated.json()["serving_suspension_reason"]
+
+
+async def test_restoring_confluence_root_url_does_not_change_index_scope(source_client):
+    payload = confluence_payload()
+    payload["source_config"] = {"root_page_ids": ["123"]}
+    source = (await source_client.post("/api/platform/knowledge-sources", json=payload)).json()
+    source_url = f"/api/platform/knowledge-sources/{source['id']}"
+    assert (await source_client.post(f"{source_url}/sync")).status_code == 202
+
+    url = "https://company.atlassian.net/wiki/spaces/OPS/pages/123/Runbooks"
+    restored = await source_client.put(source_url, json={**payload, "source_config": {"root_pages": [url]}})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["serving_suspended_at"] is None
+    assert restored.json()["source_config"]["root_page_urls"] == {"123": url}
+
+    legacy_update = await source_client.put(source_url, json={**payload, "enabled": False})
+    assert legacy_update.status_code == 200, legacy_update.text
+    assert legacy_update.json()["source_config"] == restored.json()["source_config"]
 
 
 async def test_legacy_and_explicit_github_aliases_and_dual_writes(source_client):

@@ -214,9 +214,10 @@ def explain_node(
     ],
     headers: dict[str, str] = CurrentHeaders(),
     limit: Annotated[int, "Maximum connected nodes to return, from 1 through 50."] = 20,
+    expected_version_id: Annotated[str | None, "Fail if the live graph no longer matches this version."] = None,
 ) -> dict[str, Any]:
     """Resolve and explain one Graphify concept, including ambiguity and its strongest connections."""
-    with registry.pin(source_alias, _authorized_workflow(headers)) as snapshot:
+    with registry.pin(source_alias, _authorized_workflow(headers), expected_version_id=expected_version_id) as snapshot:
         return explain_local_node(snapshot, concept, limit=limit)
 
 
@@ -231,9 +232,10 @@ def shortest_path(
         bool,
         "False follows stored caller-to-callee direction; true is a deliberate fallback that ignores direction.",
     ] = False,
+    expected_version_id: Annotated[str | None, "Fail if the live graph no longer matches this version."] = None,
 ) -> dict[str, Any]:
     """Resolve two concepts and return Graphify's deterministic shortest relationship path."""
-    with registry.pin(source_alias, _authorized_workflow(headers)) as snapshot:
+    with registry.pin(source_alias, _authorized_workflow(headers), expected_version_id=expected_version_id) as snapshot:
         return find_local_shortest_path(
             snapshot,
             source_concept,
@@ -264,9 +266,10 @@ def search_symbols(
     ],
     headers: dict[str, str] = CurrentHeaders(),
     limit: Annotated[int, "Maximum results, from 1 through 50."] = 20,
+    expected_version_id: Annotated[str | None, "Fail if the live graph no longer matches this version."] = None,
 ) -> list[dict[str, Any]]:
     """Use exact graph lookup only when query_graph misses a provider-known identifier."""
-    with registry.pin(source_alias, _authorized_workflow(headers)) as snapshot:
+    with registry.pin(source_alias, _authorized_workflow(headers), expected_version_id=expected_version_id) as snapshot:
         return search_local_symbols(snapshot, query, limit=limit)
 
 

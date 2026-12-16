@@ -379,6 +379,7 @@ export interface GitHubSourceConfig {
 
 export interface ConfluenceSourceConfig {
   root_page_ids: string[];
+  root_page_urls?: Record<string, string>;
   include_descendants: boolean;
   scrub_patterns: string[];
   body_format: 'storage';
@@ -440,7 +441,10 @@ export type KnowledgeSourceWrite = KnowledgeSourceWriteCommon &
     | {
         source_kind: 'confluence';
         index_kind: 'hybrid_vector';
-        source_config: Omit<ConfluenceSourceConfig, 'root_page_ids'> &
+        source_config: Omit<
+          ConfluenceSourceConfig,
+          'root_page_ids' | 'root_page_urls'
+        > &
           ({ root_page_ids: string[] } | { root_pages: string[] });
       }
   );
@@ -456,14 +460,18 @@ export function knowledgeSourcePayload(
     enabled: source.enabled,
   };
   if (source.source_kind === 'confluence') {
+    const { root_page_ids, root_page_urls, ...config } = source.source_config;
+    const roots = root_page_urls
+      ? { root_pages: root_page_ids.map((id) => root_page_urls[id] ?? id) }
+      : { root_page_ids: [...root_page_ids] };
     return {
       ...common,
       source_kind: 'confluence',
       index_kind: 'hybrid_vector',
       source_config: {
-        ...source.source_config,
-        root_page_ids: [...source.source_config.root_page_ids],
-        scrub_patterns: [...(source.source_config.scrub_patterns || [])],
+        ...config,
+        ...roots,
+        scrub_patterns: [...(config.scrub_patterns || [])],
       },
     };
   }

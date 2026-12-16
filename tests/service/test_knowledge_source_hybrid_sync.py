@@ -762,7 +762,10 @@ async def test_session_owned_advisory_lock_blocks_hybrid_job_claim(async_engine,
     assert runs == []
 
 
-async def test_graph_success_populates_generic_version_fields(async_engine, provider, monkeypatch, tmp_path):
+@pytest.mark.parametrize("expected_status", ["succeeded", "skipped", "failed"])
+async def test_graph_sync_resumes_serving_only_after_revalidation(
+    async_engine, provider, monkeypatch, tmp_path, expected_status
+):
     async with AsyncSession(async_engine, expire_on_commit=False) as session:
         source = KnowledgeSource(
             canonical_alias="org/repo", repository_url="https://github.example/org/repo", default_ref="main"
@@ -783,10 +786,35 @@ async def test_graph_success_populates_generic_version_fields(async_engine, prov
         indexer, "publish_knowledge_source_bundle", lambda *args, **kwargs: KnowledgeSourcePublication("bucket", {}, {})
     )
     config = indexer.KnowledgeSourceIndexerConfig(tmp_path, "bucket")
-    result = await indexer.run_knowledge_source_sync(async_engine, source_id=source_id, trigger="manual", config=config)
-    _, versions, _, _ = await records(async_engine, source_id)
+    if expected_status != "succeeded":
+        await indexer.run_knowledge_source_sync(async_engine, source_id=source_id, trigger="manual", config=config)
+    suspended_at = datetime.now(UTC)
+    async with AsyncSession(async_engine) as session:
+        source = await session.get(KnowledgeSource, source_id)
+        source.serving_suspended_at = suspended_at
+        source.serving_suspension_reason = "Source scope or connection changed"
+        await session.commit()
+    if expected_status == "failed":
+
+        def fail_fetch(*args):
+            raise indexer.KnowledgeSourceSyncError("Repository fetch failed")
+
+        monkeypatch.setattr(indexer, "prepare_repository_snapshot", fail_fetch)
+        with pytest.raises(indexer.KnowledgeSourceSyncError, match="Repository fetch failed"):
+            await indexer.run_knowledge_source_sync(async_engine, source_id=source_id, trigger="manual", config=config)
+    else:
+        await indexer.run_knowledge_source_sync(async_engine, source_id=source_id, trigger="manual", config=config)
+    source, versions, runs, _ = await records(async_engine, source_id)
+    assert runs[-1].status == expected_status
+    if expected_status == "failed":
+        assert source.serving_suspended_at == suspended_at
+        assert source.serving_suspension_reason == "Source scope or connection changed"
+    else:
+        assert source.serving_suspended_at is None
+        assert source.serving_suspension_reason is None
     version = versions[0]
-    assert version.source_revision == version.commit_sha == result.source_revision
+    assert source.current_successful_version_id == version.id
+    assert version.source_revision == version.commit_sha == "a" * 40
     assert version.indexer_version == version.graphify_version
     assert version.index_config_hash == version.extraction_config_hash
     assert version.index_kind == "code_graph"

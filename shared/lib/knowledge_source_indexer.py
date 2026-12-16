@@ -278,6 +278,7 @@ async def _run_locked_sync(
     phase_timings: dict[str, float] = {}
     version: KnowledgeSourceVersion | None = None
     commit_sha = ""
+    source_updated_at = source.updated_at
     try:
         if (source.source_kind, source.index_kind) != ("github", "code_graph"):
             raise KnowledgeSourceSyncError("Unsupported Knowledge Source source/index pair")
@@ -295,8 +296,11 @@ async def _run_locked_sync(
             )
         )
         if existing is not None and existing.status == "succeeded":
+            await _lock_unchanged_graph_source(session, source, source_updated_at)
             completed_at = datetime.now(UTC)
             source.current_successful_version_id = existing.id
+            source.serving_suspended_at = None
+            source.serving_suspension_reason = None
             run.knowledge_source_version_id = existing.id
             run.status = "skipped"
             run.heartbeat_at = completed_at
@@ -391,6 +395,7 @@ async def _run_locked_sync(
                 "node_count": bundle.node_count,
                 "edge_count": bundle.edge_count,
             }
+            await _lock_unchanged_graph_source(session, source, source_updated_at)
             await promote_knowledge_source_version(
                 session,
                 source_id=source.id,
@@ -433,12 +438,22 @@ async def _run_locked_sync(
         ) from exc
 
 
+async def _lock_unchanged_graph_source(
+    session: AsyncSession, source: KnowledgeSource, expected_updated_at: datetime
+) -> None:
+    await session.refresh(source, with_for_update=True)
+    if not source.enabled or source.updated_at != expected_updated_at:
+        raise KnowledgeSourceSyncError("Knowledge Source was disabled or edited during synchronization")
+
+
 def _hybrid_source_config_hash(source: KnowledgeSource) -> str:
+    # Root URLs are for display; their page IDs determine index scope.
+    config = {key: value for key, value in (source.source_config or {}).items() if key != "root_page_urls"}
     return stable_hash(
         {
             "source_kind": source.source_kind,
             "index_kind": source.index_kind,
-            "source_config": source.source_config,
+            "source_config": config,
             "credential_ref": source.credential_ref,
         }
     )
