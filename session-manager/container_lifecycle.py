@@ -634,7 +634,7 @@ async def _post_completion_to_message_thread(task_id: str, workflow: str, status
         if error:
             text += f"\n```\n{error[:300]}\n```"
 
-    # Append platform metadata (duration + token usage)
+    # Append platform metadata (duration, token usage, and trace link)
     footer_parts = []
     if duration_sec is not None:
         if duration_sec < 60:
@@ -644,6 +644,10 @@ async def _post_completion_to_message_thread(task_id: str, workflow: str, status
     total_tokens = tokens_input + tokens_output
     if total_tokens > 0:
         footer_parts.append(f"**Tokens**: {total_tokens:,} ({tokens_input:,} in / {tokens_output:,} out)")
+    provider = settings.message_bus.provider
+    ui_url = settings.control_plane_ui_url.strip().rstrip("/")
+    if status == "succeeded" and provider.strip().lower() == "mattermost" and ui_url:
+        footer_parts.append(f"[Agent Trace]({ui_url}/tasks/{task.id})")
     if footer_parts:
         text += "\n\n_" + " | ".join(footer_parts) + "_"
 
@@ -651,7 +655,7 @@ async def _post_completion_to_message_thread(task_id: str, workflow: str, status
 
     team_name = str(metadata.get("team_domain") or metadata.get("team_name") or settings.message_bus.team_name or "")
     posted = await post_channel_message(
-        settings.message_bus.provider,
+        provider,
         api_url=settings.message_bus.api_url,
         bot_token=bot_token,
         text=text,

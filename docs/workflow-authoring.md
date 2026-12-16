@@ -92,6 +92,12 @@ adding a human allowlist neither trusts nor blocks a bot by itself. Task
 clarification replies and approval actions keep their separate authorization
 paths and do not inherit this invocation allowlist.
 
+For a successful task, the final agent response is the channel reply. Keep it
+short in the workflow instructions if the channel only needs a summary.
+Sage Run adds available duration and token usage to the completion footer.
+Successful Mattermost completions also get an **Agent Trace** link when
+`CONTROL_PLANE_UI_URL` is configured.
+
 ### Knowledge Source access
 
 Hybrid MCP search and source-grant enforcement are implemented and locally
@@ -112,7 +118,7 @@ connection from [Configuration](configuration.md#confluence-connections):
   "display_name": "Team Runbooks",
   "credential_ref": "team-wiki",
   "source_config": {
-    "root_page_ids": ["123456"],
+    "root_pages": ["https://wiki.example.com/wiki/spaces/OPS/pages/123456/Runbooks"],
     "include_descendants": true,
     "scrub_patterns": ["(?i)api[_-]?key\\s*[:=]\\s*\\S+"],
     "body_format": "storage",
@@ -123,10 +129,13 @@ connection from [Configuration](configuration.md#confluence-connections):
 }
 ```
 
-Alternatively supply `source_config.root_pages` with numeric IDs or page URLs
-on the selected connection's exact origin and base path. Do not supply both
-root fields. Configured pages are always included; visible descendants are
-included only when `include_descendants` is true (the default). Set it to false
+Supply `source_config.root_pages` with numeric IDs or page URLs on the selected
+connection's exact origin and base path, or use `source_config.root_page_ids`
+for IDs only. Do not supply both fields. Sage Run indexes by page ID and
+preserves full URLs for display in the source configuration. Replace a bare ID
+with its page URL to restore the display for an existing source; this does not
+change its index scope. Configured pages are always included; visible
+descendants are included only when `include_descendants` is true (the default). Set it to false
 to index exactly the selected pages. Optional `scrub_patterns` redact normalized
 body content before indexing; the form accepts one regex per line. Rule changes
 refetch selected bodies on the next sync and reuse unchanged chunks and vectors.
@@ -141,7 +150,10 @@ kind fields. The API rejects cross-kind fields and unsupported kind pairs.
 
 Run **Sync** or `POST /platform/knowledge-sources/{source_id}/sync` and wait
 for a successful promoted version before using it. Source creation does not
-make unindexed content available. Grant the canonical aliases in `agent.yaml`:
+make unindexed content available. If a configuration change suspends serving,
+a successful sync resumes it, including when revalidation can reuse the
+unchanged published version. A failed sync does not lift the suspension.
+Grant the canonical aliases in `agent.yaml`:
 
 ```yaml
 knowledge:

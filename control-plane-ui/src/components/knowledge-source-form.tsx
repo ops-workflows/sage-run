@@ -120,10 +120,10 @@ export function sourceForm(source: KnowledgeSource): KnowledgeSourceFormValue {
           exclude_paths: payload.exclude_paths.join('\n'),
         }
       : {
-          root_pages:
-            source.source_kind === 'confluence'
-              ? source.source_config.root_page_ids.join('\n')
-              : '',
+          root_pages: ('root_pages' in payload.source_config
+            ? payload.source_config.root_pages
+            : payload.source_config.root_page_ids
+          ).join('\n'),
           lexical_config: payload.source_config.lexical_config,
           include_descendants: payload.source_config.include_descendants,
           scrub_patterns: payload.source_config.scrub_patterns.join('\n'),

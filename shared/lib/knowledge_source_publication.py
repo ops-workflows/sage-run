@@ -124,6 +124,8 @@ async def promote_knowledge_source_version(
     version.error = None
     version.finished_at = completed_at
     source.current_successful_version_id = version.id
+    source.serving_suspended_at = None
+    source.serving_suspension_reason = None
 
     run.status = "succeeded"
     run.heartbeat_at = completed_at

@@ -290,12 +290,17 @@ test('mock Confluence create, disable, sync, active protection and suspension wo
   const created = await request('POST', 'platform/knowledge-sources', payload);
   assert.equal(created.status, 201);
   assert.deepEqual(created.data.source_config.root_page_ids, ['123', '456']);
+  assert.deepEqual(created.data.source_config.root_page_urls, {
+    '456': 'https://company.atlassian.net/wiki/pages/viewpage.action?pageId=456',
+  });
+  assert.equal(sourceForm(created.data).root_pages, payload.source_config.root_pages.join('\n'));
   const route = `platform/knowledge-sources/${created.data.id}`;
   let updated = await request('PUT', route, { ...knowledgeSourcePayload(created.data), enabled: false });
   assert.equal(updated.status, 200);
+  assert.deepEqual(updated.data.source_config, created.data.source_config);
   assert.equal((await request('POST', `${route}/sync`)).status, 409);
   updated = await request('PUT', route, { ...knowledgeSourcePayload(updated.data), enabled: true });
-  const changed = { ...knowledgeSourcePayload(updated.data), source_config: { ...updated.data.source_config, root_page_ids: ['789'] } };
+  const changed = { ...knowledgeSourcePayload(updated.data), source_config: { root_page_ids: ['789'] } };
   const suspended = await request('PUT', route, changed);
   assert.equal(suspended.status, 200);
   assert.ok(suspended.data.serving_suspended_at);

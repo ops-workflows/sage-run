@@ -1,15 +1,19 @@
 """Unit tests for container-lifecycle helpers.
 
-Tests pure helper functions from ``session_manager.container_lifecycle``:
-env merging, selector resolution, and workflow bundle selection.
+Tests completion notifications, env merging, selector resolution, and workflow
+bundle selection.
 """
 
 from __future__ import annotations
 
 import json
+import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from session_manager import container_lifecycle
 from session_manager.container_lifecycle import (
     _active_platform_config_file,
     _apply_runtime_env_overrides,
@@ -23,8 +27,68 @@ from session_manager.container_lifecycle import (
 
 import shared.lib.object_store as object_store_mod
 from shared.lib.config import settings
+from shared.lib.models import Session, Task
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "status", "ui_url", "has_metrics", "footer"),
+    [
+        (
+            "mattermost",
+            "succeeded",
+            "https://sage.example/",
+            True,
+            "**Duration**: 12s | **Tokens**: 125 (100 in / 25 out) | [Agent Trace](https://sage.example/tasks/{task_id})",
+        ),
+        (
+            "mattermost",
+            "succeeded",
+            "https://sage.example",
+            False,
+            "[Agent Trace](https://sage.example/tasks/{task_id})",
+        ),
+        ("mattermost", "succeeded", "", True, "**Duration**: 12s | **Tokens**: 125 (100 in / 25 out)"),
+        ("mattermost", "failed", "https://sage.example", True, "**Duration**: 12s | **Tokens**: 125 (100 in / 25 out)"),
+        ("slack", "succeeded", "https://sage.example", True, "**Duration**: 12s | **Tokens**: 125 (100 in / 25 out)"),
+    ],
+)
+async def test_completion_footer_links_to_successful_mattermost_tasks(
+    monkeypatch, provider, status, ui_url, has_metrics, footer
+):
+    response = "**Error:** One request failed.\n\n**Action:** The retry succeeded."
+    task = Task(
+        id=uuid.uuid4(),
+        workflow="alert-review",
+        prompt="Investigate",
+        message_channel="alerts",
+        message_thread="alert-thread",
+        result={"result": response},
+    )
+    started = datetime(2026, 12, 16, tzinfo=UTC)
+    metrics = Session(started=started, ended=started + timedelta(seconds=12), tokens_input=100, tokens_output=25)
+    db = MagicMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = metrics if has_metrics else None
+    db.__aenter__.return_value.execute = AsyncMock(return_value=result)
+    monkeypatch.setattr(container_lifecycle, "async_session_factory", lambda: db)
+    monkeypatch.setattr("shared.lib.task_queue.get_task", AsyncMock(return_value=task))
+    monkeypatch.setattr(settings, "control_plane_ui_url", ui_url)
+    monkeypatch.setattr(settings.message_bus, "provider", provider)
+    monkeypatch.setattr(settings.message_bus, "api_url", "https://chat.example")
+    monkeypatch.setattr(settings.message_bus, "bot_token", "test-token")
+    post = AsyncMock(return_value="message-id")
+    monkeypatch.setattr(container_lifecycle, "post_channel_message", post)
+
+    error = "Runtime exited" if status == "failed" else None
+    await container_lifecycle._post_completion_to_message_thread(str(task.id), task.workflow, status, error)
+
+    post.assert_awaited_once()
+    body = response if error is None else f":x: Task `{str(task.id)[:8]}` failed\n```\n{error}\n```"
+    assert post.call_args.kwargs["text"] == f"{body}\n\n_{footer.format(task_id=task.id)}_"
+    assert post.call_args.kwargs["thread_root"] == task.message_thread
 
 
 # ── env merging ──────────────────────────────────────────
