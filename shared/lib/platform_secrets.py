@@ -276,16 +276,7 @@ def load_workflow_repo_github_connection(path: str) -> str:
     return str(github.get("workflow_repo_connection") or "").strip()
 
 
-def map_external_identity_groups(path: str, external_groups: list[str]) -> list[str]:
-    """Map identity-provider groups to canonical application groups."""
-    data = _read_platform_file(path)
-    identity = data.get("identity")
-    if identity is None:
-        return []
-    if not isinstance(identity, dict):
-        logger.warning("Platform config file has no valid 'identity' mapping: %s", path)
-        return []
-
+def _map_identity_groups(identity: dict[str, Any], external_groups: list[str], *, path: str) -> list[str]:
     raw_mapping = identity.get("group_mapping")
     if raw_mapping is None:
         return []
@@ -310,6 +301,76 @@ def map_external_identity_groups(path: str, external_groups: list[str]) -> list[
         if external_names & memberships:
             mapped.append(application_group)
     return mapped
+
+
+def _parse_identity_sign_out_url(identity: dict[str, Any], *, path: str) -> str | None:
+    raw_url = identity.get("sign_out_url")
+    if raw_url is None:
+        return None
+    if not isinstance(raw_url, str):
+        logger.warning("Platform config file has non-string 'identity.sign_out_url': %s", path)
+        return None
+
+    url = raw_url.strip()
+    if not url:
+        return None
+
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        logger.warning("Ignoring unsafe or invalid 'identity.sign_out_url' in %s", path)
+        return None
+
+    # Allow root-relative proxy paths (not protocol-relative //host) or explicit http(s) URLs.
+    if url.startswith("/") and not url.startswith("//") and not url.startswith("/\\"):
+        return url
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+    except ValueError:
+        hostname = None
+    if hostname and parsed.scheme in {"http", "https"}:
+        return url
+
+    logger.warning("Ignoring unsafe or invalid 'identity.sign_out_url' in %s", path)
+    return None
+
+
+def load_user_identity_config(path: str, external_groups: list[str]) -> tuple[list[str], str | None]:
+    """Read identity group mapping and optional sign-out URL in a single config load."""
+    data = _read_platform_file(path)
+    identity = data.get("identity")
+    if identity is None:
+        return [], None
+    if not isinstance(identity, dict):
+        logger.warning("Platform config file has no valid 'identity' mapping: %s", path)
+        return [], None
+    return (
+        _map_identity_groups(identity, external_groups, path=path),
+        _parse_identity_sign_out_url(identity, path=path),
+    )
+
+
+def map_external_identity_groups(path: str, external_groups: list[str]) -> list[str]:
+    """Map identity-provider groups to canonical application groups."""
+    data = _read_platform_file(path)
+    identity = data.get("identity")
+    if identity is None:
+        return []
+    if not isinstance(identity, dict):
+        logger.warning("Platform config file has no valid 'identity' mapping: %s", path)
+        return []
+    return _map_identity_groups(identity, external_groups, path=path)
+
+
+def load_identity_sign_out_url(path: str) -> str | None:
+    """Return a validated optional sign-out URL configured under ``identity.sign_out_url``."""
+    data = _read_platform_file(path)
+    identity = data.get("identity")
+    if identity is None:
+        return None
+    if not isinstance(identity, dict):
+        logger.warning("Platform config file has no valid 'identity' mapping: %s", path)
+        return None
+    return _parse_identity_sign_out_url(identity, path=path)
 
 
 def load_platform_env(path: str, *, identity: str | None = None) -> dict[str, str]:

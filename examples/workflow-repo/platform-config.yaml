@@ -46,10 +46,11 @@ connections:
       CUSTOM_EXAMPLE_TOKEN:
         encrypted: ENC[age,replace-with-encrypted-development-service-token]
 
-# Optional identity-provider group translation for the user-info API. External
+# Optional identity-provider configuration for the user-info API. External
 # names are matched exactly; only the canonical application group names are
 # returned to the UI. These groups are informational and do not enforce RBAC.
 identity:
+  # sign_out_url: /oauth2/sign_out?rd=https%3A%2F%2Fidp.example.com%2Flogout
   group_mapping:
     platform-admin:
       - replace-with-idp-platform-admin-group

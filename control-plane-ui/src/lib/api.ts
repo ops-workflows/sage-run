@@ -31,6 +31,41 @@ export async function apiFetch<T>(
 export interface UserInfo {
   userId: string;
   groups: string[];
+  signOutUrl?: string | null;
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function safeSignOutUrl(raw?: string | null): string | null {
+  const url = raw?.trim();
+  if (!url || hasControlChars(url)) return null;
+  if (url.startsWith('/')) {
+    if (url.startsWith('//') || url.startsWith('/\\')) return null;
+    try {
+      const resolved = new URL(url, 'https://placeholder.invalid');
+      return resolved.origin === 'https://placeholder.invalid' ? url : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(url);
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.hostname
+    ) {
+      return url;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export async function fetchUserInfo(

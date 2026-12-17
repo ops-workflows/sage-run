@@ -3,7 +3,7 @@
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { useTheme } from '@/components/theme-provider';
-import { fetchUserInfo, type UserInfo } from '@/lib/api';
+import { fetchUserInfo, safeSignOutUrl, type UserInfo } from '@/lib/api';
 
 const NAV_ITEMS = [
   { href: '/workflows', label: 'Workflows' },
@@ -133,6 +133,26 @@ function CloseIcon() {
   );
 }
 
+function SignOutIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <polyline points="16 17 21 12 16 7" />
+      <line x1="21" y1="12" x2="9" y2="12" />
+    </svg>
+  );
+}
+
 function userInitials(userId: string): string {
   const name = userId.split('@', 1)[0];
   const parts = name.split(/[._\-\s]+/).filter(Boolean);
@@ -178,6 +198,8 @@ export function TopNav() {
       document.removeEventListener('keydown', dismissAccountWithKeyboard);
     };
   }, [accountOpen]);
+
+  const signOutHref = userInfo ? safeSignOutUrl(userInfo.signOutUrl) : null;
 
   return (
     <nav className="sticky top-0 z-40 border-b border-ops-border bg-[var(--nav-bg)] backdrop-blur-xl">
@@ -278,6 +300,19 @@ export function TopNav() {
                           </span>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {signOutHref && (
+                    <div className="border-t border-ops-border p-2">
+                      <a
+                        href={signOutHref}
+                        onClick={() => setAccountOpen(false)}
+                        className="flex w-full items-center gap-2 rounded-[var(--radius-btn)] px-2.5 py-2 text-xs font-medium text-[var(--color-text-secondary)] no-underline transition-colors hover:bg-[var(--color-surface-raised)] hover:text-[var(--color-text-primary)]"
+                      >
+                        <SignOutIcon />
+                        Sign out
+                      </a>
                     </div>
                   )}
                 </div>

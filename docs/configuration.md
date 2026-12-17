@@ -634,7 +634,7 @@ secrets:              # age-encrypted platform-wide secrets
     encrypted: "ENC[age,...]"
 ```
 
-### Identity group mapping
+### Identity group mapping and sign-out URL
 
 `identity.group_mapping` translates identity-provider group claims into a small,
 stable application vocabulary for `GET /api/user-info`:
@@ -654,6 +654,12 @@ names.
 
 These groups are currently informational identity metadata for the control
 plane UI. They do not enforce RBAC or restrict API, workflow, or task access.
+
+`identity.sign_out_url` is an optional root-relative path or `http(s)` URL
+(for example `/oauth2/sign_out?rd=...`) returned as `signOutUrl` on
+`GET /api/user-info`. When configured, the control plane UI renders a **Sign out**
+link in the account menu for proxy-authenticated sessions; when omitted, no
+sign-out link is shown.
 
 `${VAR}` placeholders anywhere in this file are expanded from `config:`
 values, decrypted `secrets:` values, and the process environment at load time
