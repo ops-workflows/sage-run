@@ -24,7 +24,8 @@ without a host port retain Kubernetes' default rolling strategy.
 
 Version 1.0.2 adds the first workflow/config deployment milestone:
 
-- **Deploy now** replaces Sync/pin in the UI. Production selects `main` or a
+- Open **Deployments** from Home to use **Deploy now**, which replaces Sync/pin.
+  Production selects `main` or a
   `v`-prefixed tag; local deployment uses the uncommitted working tree.
 - Gateway creates a Job from its running, pinned Gateway image with its own
   namespace-scoped deployer service account. The Job survives Gateway restarts.

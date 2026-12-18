@@ -6,6 +6,7 @@ import {
   ListTodo,
   BookOpenText,
   PlugZap,
+  Rocket,
   ShieldCheck,
   Workflow,
   Wrench,
@@ -24,6 +25,12 @@ const DASHBOARD_AREAS: Array<{
     description:
       'Manage workflow identities, runtime posture, and configuration shape.',
     icon: Workflow,
+  },
+  {
+    title: 'Deployments',
+    href: '/deployments',
+    description: 'Preview, deploy, and monitor workflow and platform changes.',
+    icon: Rocket,
   },
   {
     title: 'Tasks',

@@ -43,10 +43,10 @@ function renderPlan(drift) {
     migrations: [],
     drift,
   };
-  const states = [[], false, null, status, [], null, plan, false, 'main', false, null];
+  const states = [status, [], null, plan, false, 'main', false, null];
   const originalState = React.useState;
   const originalEffect = React.useEffect;
-  const pagePath = require.resolve('../src/app/workflows/page.tsx');
+  const pagePath = require.resolve('../src/app/deployments/page.tsx');
   try {
     React.useState = () => [states.shift(), () => {}];
     React.useEffect = () => {};
@@ -74,4 +74,11 @@ test('deployment preview without notes does not show an informational banner', (
   const html = renderPlan([]);
   assert.doesNotMatch(html, /Note:/);
   assert.match(html, /Confirm deploy/);
+});
+
+test('Home links to Deployments without a duplicate deployment section on Workflows', () => {
+  const home = renderToStaticMarkup(React.createElement(require('../src/app/page.tsx').default));
+  assert.match(home, /href="\/deployments"[^>]*>.*Deployments/);
+  const workflows = renderToStaticMarkup(React.createElement(require('../src/app/workflows/page.tsx').default));
+  assert.doesNotMatch(workflows, /Loading deployment status|Deploy now|<h2[^>]*>Workflows<\/h2>/);
 });

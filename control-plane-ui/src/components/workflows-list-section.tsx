@@ -20,10 +20,6 @@ export function WorkflowsListSection({
 }) {
   return (
     <section className="border-t border-ops-border pt-8">
-      <h2 className="text-lg font-medium text-[var(--color-text-primary)]">
-        Workflows
-      </h2>
-
       {loading ? (
         <p className="mt-4 text-[var(--color-text-tertiary)]">
           Loading workflows...
