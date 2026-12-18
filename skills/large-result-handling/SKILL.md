@@ -16,10 +16,10 @@ Use this skill when a tool response is too large, a result is saved to a file, o
 
 1. Identify the exact target you need.
    Examples: class name, helper method, record ID, error code, line number, validation message, JSON field.
-2. Use `Grep` or targeted `Bash` extraction to locate the anchor.
-3. If the payload is structured JSON, use `jq` to extract the exact field or record into a temp file.
-4. Use `sed -n` or a narrow `Read` only on the small surrounding range.
-5. Once the root-cause hypothesis is already supported by the narrowed evidence, stop reading and summarize.
+2. Prefer a tool's compact response, field selection, or pagination when available.
+3. If this session exposes `Grep` or `Bash`, locate the anchor directly. For structured JSON with `Bash`, use `jq` to extract just the field or record.
+4. In a `Read`-only session, inspect the saved file in bounded chunks when it has readable lines. For a long-line payload, ask the source tool for a smaller page instead. If you still cannot recover a required field or cursor, report the evidence as incomplete.
+5. Stop once the needed evidence is recovered. Use tools and specialist agents listed in the session.
 
 ## Patterns
 
@@ -30,8 +30,7 @@ Use this skill when a tool response is too large, a result is saved to a file, o
 
 ### Minified or long-line files
 
-- Do not rely on `Read` line offsets alone.
-- Extract the exact field or object first, then inspect the extracted text.
+- Use extraction when available; otherwise request a smaller response from the source tool.
 
 ### Source or metadata bodies
 
@@ -40,10 +39,7 @@ Use this skill when a tool response is too large, a result is saved to a file, o
 
 ### Inline MCP payloads (not saved to a file)
 
-- When a large body (for example an Apex `Body` field) is returned inline in an
-  MCP tool result rather than as a file path, first persist it to a file with the
-  `Write` tool — do not try to embed the text in a Bash heredoc or `python3`
-  string, which mangles quotes and newlines.
+- If `Write` and extraction tools are available, persist the body before extracting a fragment. Otherwise request a smaller response.
 - Example: `Write` the body to `/tmp/apex-body.cls`, then `sed -n '260,280p' /tmp/apex-body.cls`
   or `grep -n 'execute' /tmp/apex-body.cls` to reach the failing line.
 

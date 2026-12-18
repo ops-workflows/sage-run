@@ -121,7 +121,7 @@ not. The cap is a ceiling, not a target.
 | `list_sources` | List authorized source aliases, capabilities, readiness, and promoted versions. |
 | `search_knowledge` | Retrieve bounded Confluence chunks using pgvector dense search plus PostgreSQL full-text search fused with RRF; default limit 6. Requires `hybrid_search`. |
 | `query_graph` | Run Graphify's ranked natural-language query with bounded BFS or DFS traversal and no raw-source fallback. |
-| `get_graph_diff` | Compare two retained code graph versions. Supply both exact SHAs and the target `version_id` (for example, from `list_sources`); consume `next_offset` with the same input until it is null. Returns added/removed nodes and relationships with source anchors, not a file diff. An unavailable or incompatible baseline is an error. |
+| `get_graph_diff` | Compare two retained code graph versions. Supply both exact SHAs and `head_version_id` from `list_sources`. Use `view: "paths"` for sorted, deduplicated affected source paths, `total_paths`, and a count of changes without a source path. The default `details` view returns added/removed nodes and relationships with source anchors. Pages can be shorter than `limit`; follow `next_offset` with the same snapshots and view until it is null. Neither view is a Git file diff. An unavailable or incompatible baseline is an error. |
 | `explain_node` | Resolve a node ID, repository path, or precise label with Graphify ambiguity handling and return its bounded connections. |
 | `shortest_path` | Resolve two concepts and return Graphify's deterministic directed path; optionally retry undirected for structural proximity. |
 | `get_graph_overview` | Return graph size and high-degree nodes for source orientation. |

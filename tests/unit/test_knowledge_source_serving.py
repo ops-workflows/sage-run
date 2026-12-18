@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -275,6 +276,47 @@ def test_graph_diff_pages_structural_changes_with_old_and_new_source_anchors(tmp
     same = knowledge_serving._describe_graph_diff(head, head, offset=0, limit=3)
     assert same["status"] == "no_changes"
     assert same["changes"] == []
+
+
+def test_graph_diff_paths_summarize_the_entire_range(tmp_path):
+    head = _snapshot(tmp_path).graph
+    base = {
+        "nodes": [
+            {"id": "function:main", "name": "main", "source_file": "app.py", "line": 1},
+            {"id": "function:old", "name": "old", "source_file": "old.py"},
+            {"id": "unanchored", "name": "unanchored"},
+        ],
+        "links": [{"source": "function:main", "target": "function:old", "relation": "CALLS"}],
+    }
+
+    first = knowledge_serving._describe_graph_diff(base, head, offset=0, limit=1, view="paths")
+    last = knowledge_serving._describe_graph_diff(base, head, offset=first["next_offset"], limit=1, view="paths")
+
+    assert first["total_paths"] == last["total_paths"] == 2
+    assert first["paths"] + last["paths"] == ["app.py", "old.py"]
+    assert last["next_offset"] is None
+    assert first["unanchored_changes"] == 1
+    assert "changes" not in first
+
+
+def test_graph_diff_paths_stay_compact_and_return_a_cursor_for_long_paths():
+    paths = [f"{i:03d}/{'x' * 450}.py" for i in range(100)]
+    base = {"nodes": [], "links": []}
+    head = {
+        "nodes": [{"id": str(i), "source_file": path} for i, path in enumerate(paths)],
+        "links": [],
+    }
+    offset = 0
+    seen = []
+    while offset is not None:
+        page = knowledge_serving._describe_graph_diff(base, head, offset=offset, limit=100, view="paths")
+        assert len(json.dumps(page)) < 4_500
+        assert page["total_paths"] == 100
+        seen.extend(page["paths"])
+        assert page["next_offset"] is None or page["next_offset"] > offset
+        offset = page["next_offset"]
+        assert offset is None or offset == len(seen)
+    assert seen == paths
 
 
 @pytest.mark.asyncio

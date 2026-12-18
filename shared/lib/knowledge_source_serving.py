@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from graphify.analyze import graph_diff
 from graphify.build import edge_datas
@@ -304,6 +304,7 @@ class KnowledgeSourceCatalog:
         *,
         offset: int = 0,
         limit: int = 30,
+        view: Literal["details", "paths"] = "details",
     ) -> dict[str, Any]:
         self.registry.authorize(workflow, alias)
         if not _COMMIT_SHA.fullmatch(base_sha) or not _COMMIT_SHA.fullmatch(head_sha):
@@ -326,7 +327,9 @@ class KnowledgeSourceCatalog:
             base_graph, head_graph = await asyncio.to_thread(read_graphs)
             base_version_id = str(base.id)
 
-        result = await asyncio.to_thread(_describe_graph_diff, base_graph, head_graph, offset=offset, limit=limit)
+        result = await asyncio.to_thread(
+            _describe_graph_diff, base_graph, head_graph, offset=offset, limit=limit, view=view
+        )
         return {
             "source": alias,
             "base_sha": base_sha,
@@ -387,12 +390,21 @@ class KnowledgeSourceCatalog:
         return source, base, head
 
 
-def _describe_graph_diff(base: dict[str, Any], head: dict[str, Any], *, offset: int, limit: int) -> dict[str, Any]:
+def _describe_graph_diff(
+    base: dict[str, Any],
+    head: dict[str, Any],
+    *,
+    offset: int,
+    limit: int,
+    view: Literal["details", "paths"] = "details",
+) -> dict[str, Any]:
     old_graph = _build_graphify_graph(base, preserve_direction=True)
     new_graph = _build_graphify_graph(head, preserve_direction=True)
     diff = graph_diff(old_graph, new_graph)
     changes = []
     counts = {}
+    changed_paths: set[str] = set()
+    unanchored_changes = 0
     for key, action, graph in (
         ("new_nodes", "added", new_graph),
         ("removed_nodes", "removed", old_graph),
@@ -402,6 +414,11 @@ def _describe_graph_diff(base: dict[str, Any], head: dict[str, Any], *, offset: 
         counts[key] = len(diff[key])
         for item in diff[key]:
             node_ids = [item["id"]] if "id" in item else [item["source"], item["target"]]
+            if view == "paths":
+                paths = {graph.nodes[node]["source_file"] for node in node_ids if graph.nodes[node].get("source_file")}
+                changed_paths.update(paths)
+                unanchored_changes += not paths
+                continue
             anchors = [
                 {
                     "id": node,
@@ -415,6 +432,25 @@ def _describe_graph_diff(base: dict[str, Any], head: dict[str, Any], *, offset: 
             ]
             paths = sorted({anchor["source_file"] for anchor in anchors if anchor.get("source_file")})
             changes.append({"action": action, "paths": paths, "anchors": anchors, **item})
+    status = "changed" if any(counts.values()) else "no_changes"
+    if view == "paths":
+        paths_page: list[str] = []
+        size = 0
+        for path in sorted(changed_paths)[offset : offset + limit]:
+            path_size = len(json.dumps(path)) + 2
+            if paths_page and size + path_size > 4_000:
+                break
+            paths_page.append(path)
+            size += path_size
+        end = offset + len(paths_page)
+        return {
+            "status": status,
+            "counts": counts,
+            "total_paths": len(changed_paths),
+            "unanchored_changes": unanchored_changes,
+            "next_offset": end if end < len(changed_paths) else None,
+            "paths": paths_page,
+        }
     changes.sort(
         key=lambda item: (
             item["paths"],
@@ -425,10 +461,10 @@ def _describe_graph_diff(base: dict[str, Any], head: dict[str, Any], *, offset: 
     )
     end = offset + limit
     return {
-        "status": "changed" if changes else "no_changes",
+        "status": status,
         "counts": counts,
-        "changes": changes[offset:end],
         "next_offset": end if end < len(changes) else None,
+        "changes": changes[offset:end],
     }
 
 
