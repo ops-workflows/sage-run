@@ -252,32 +252,6 @@ def test_registry_grants_filter_listing_and_pin(tmp_path, monkeypatch):
         pass
 
 
-def test_graph_diff_pages_structural_changes_with_old_and_new_source_anchors(tmp_path):
-    head = _snapshot(tmp_path).graph
-    base = {
-        "nodes": [
-            {"id": "function:main", "name": "main", "source_file": "app.py", "line": 1},
-            {"id": "function:old", "name": "old", "source_file": "old.py", "line": 9},
-        ],
-        "links": [{"source": "function:main", "target": "function:old", "relation": "CALLS"}],
-    }
-
-    first = knowledge_serving._describe_graph_diff(base, head, offset=0, limit=3)
-    last = knowledge_serving._describe_graph_diff(base, head, offset=first["next_offset"], limit=3)
-    assert first["counts"] == {"new_nodes": 1, "removed_nodes": 1, "new_edges": 1, "removed_edges": 1}
-    assert first["next_offset"] == 3
-    assert last["next_offset"] is None
-    changes = first["changes"] + last["changes"]
-    removed = next(item for item in changes if item.get("id") == "function:old")
-    assert removed["paths"] == ["old.py"]
-    assert removed["anchors"][0]["line"] == 9
-    added_edge = next(item for item in changes if item.get("target") == "function:helper")
-    assert [anchor["line"] for anchor in added_edge["anchors"]] == [1, 2]
-    same = knowledge_serving._describe_graph_diff(head, head, offset=0, limit=3)
-    assert same["status"] == "no_changes"
-    assert same["changes"] == []
-
-
 def test_graph_diff_paths_summarize_the_entire_range(tmp_path):
     head = _snapshot(tmp_path).graph
     base = {
@@ -289,14 +263,17 @@ def test_graph_diff_paths_summarize_the_entire_range(tmp_path):
         "links": [{"source": "function:main", "target": "function:old", "relation": "CALLS"}],
     }
 
-    first = knowledge_serving._describe_graph_diff(base, head, offset=0, limit=1, view="paths")
-    last = knowledge_serving._describe_graph_diff(base, head, offset=first["next_offset"], limit=1, view="paths")
+    first = knowledge_serving._describe_graph_diff(base, head, offset=0, limit=1)
+    last = knowledge_serving._describe_graph_diff(base, head, offset=first["next_offset"], limit=1)
 
     assert first["total_paths"] == last["total_paths"] == 2
     assert first["paths"] + last["paths"] == ["app.py", "old.py"]
     assert last["next_offset"] is None
     assert first["unanchored_changes"] == 1
     assert "changes" not in first
+    assert first["counts"] == {"new_nodes": 1, "removed_nodes": 2, "new_edges": 1, "removed_edges": 1}
+    same = knowledge_serving._describe_graph_diff(head, head, offset=0, limit=1)
+    assert (same["status"], same["paths"], same["next_offset"]) == ("no_changes", [], None)
 
 
 def test_graph_diff_paths_stay_compact_and_return_a_cursor_for_long_paths():
@@ -309,7 +286,7 @@ def test_graph_diff_paths_stay_compact_and_return_a_cursor_for_long_paths():
     offset = 0
     seen = []
     while offset is not None:
-        page = knowledge_serving._describe_graph_diff(base, head, offset=offset, limit=100, view="paths")
+        page = knowledge_serving._describe_graph_diff(base, head, offset=offset, limit=100)
         assert len(json.dumps(page)) < 4_500
         assert page["total_paths"] == 100
         seen.extend(page["paths"])

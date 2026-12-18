@@ -6,7 +6,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from uuid import UUID
 
 import httpx
@@ -122,20 +122,17 @@ async def get_graph_diff(
     head_sha: Annotated[str, "Full SHA of the retained target graph, e.g. the promoted SHA from list_sources."],
     head_version_id: Annotated[UUID, "Target graph version ID, e.g. the promoted ID from list_sources."],
     headers: dict[str, str] = CurrentHeaders(),
-    offset: Annotated[int, "Zero for the first page; use next_offset with the same snapshot pair and view."] = 0,
-    limit: Annotated[int, "Maximum changes or paths returned, from 1 through 100."] = 30,
-    view: Annotated[Literal["details", "paths"], "Use paths for a compact list of affected graph source files."] = (
-        "details"
-    ),
+    offset: Annotated[int, "Zero for the first page; use next_offset with the same snapshot pair."] = 0,
+    limit: Annotated[int, "Maximum affected source paths returned, from 1 through 100."] = 30,
 ) -> dict[str, Any]:
-    """Compare retained graphs. Use the paths view to scan the range before requesting detailed evidence.
+    """Compare retained graphs and return a compact page of affected source paths and structural counts.
 
     An unchanged graph does not imply unchanged source code. An unavailable baseline is an error.
     """
     workflow = _authorized_workflow(headers)
     async with async_session_factory() as session:
         return await catalog.get_graph_diff(
-            session, workflow, source_alias, base_sha, head_sha, head_version_id, offset=offset, limit=limit, view=view
+            session, workflow, source_alias, base_sha, head_sha, head_version_id, offset=offset, limit=limit
         )
 
 

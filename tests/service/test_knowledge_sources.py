@@ -68,13 +68,12 @@ async def test_graph_diff_requires_exact_retained_head_and_compatible_baseline(
         diff = await catalog.get_graph_diff(db_session, "reader", "example", base_sha, head_sha, head_id)
     assert diff["base_version_id"] == str(base_id)
     assert diff["counts"]["new_nodes"] == diff["counts"]["removed_nodes"] == 1
+    assert diff["paths"] == []
+    assert diff["unanchored_changes"] == 2
     with pytest.raises(knowledge_source_serving.KnowledgeSourceServingError, match="compatible retained baseline"):
         await catalog.get_graph_diff(db_session, "reader", "example", "3" * 40, head_sha, head_id)
     historical = await catalog.get_graph_diff(db_session, "reader", "example", base_sha, base_sha, base_id)
     assert historical["status"] == "no_changes"
-    summary = await catalog.get_graph_diff(db_session, "reader", "example", base_sha, head_sha, head_id, view="paths")
-    assert summary["paths"] == []
-    assert summary["unanchored_changes"] == 2
     with pytest.raises(knowledge_source_serving.KnowledgeSourceServingError, match="retained successful version"):
         await catalog.get_graph_diff(db_session, "reader", "example", base_sha, head_sha, base_id)
 
