@@ -30,7 +30,7 @@ class _CachedToken:
     expires_at: float
 
 
-_TOKEN_CACHE: dict[tuple[str, str, str, str], _CachedToken] = {}
+_TOKEN_CACHE: dict[tuple[str, str, str, str, tuple[str, ...], tuple[tuple[str, str], ...]], _CachedToken] = {}
 _TOKEN_CACHE_LOCK = threading.Lock()
 
 
@@ -60,19 +60,29 @@ def github_installation_token(
     platform_config_file: str,
     age_identity: str | None,
     now: float | None = None,
+    repositories: tuple[str, ...] | None = None,
+    permissions: Mapping[str, str] | None = None,
 ) -> str:
-    """Mint and cache a short-lived token for one GitHub App installation."""
+    """Mint and cache a short-lived installation token, optionally restricted to a repository and permission scope."""
+    if repositories is not None and not repositories:
+        raise GitHubAppError("Repository scope must not be empty")
+    if permissions is not None and not permissions:
+        raise GitHubAppError("Permissions scope must not be empty")
     connection = github_app_connection(
         connection_name,
         platform_config_file=platform_config_file,
         age_identity=age_identity,
     )
     current_time = time.time() if now is None else now
+    repository_scope = tuple(sorted(repositories or ()))
+    permission_scope = tuple(sorted((permissions or {}).items()))
     cache_key = (
         connection.api_base_url,
         connection.app_id,
         connection.installation_id,
         connection.private_key,
+        repository_scope,
+        permission_scope,
     )
     with _TOKEN_CACHE_LOCK:
         cached = _TOKEN_CACHE.get(cache_key)
@@ -96,11 +106,17 @@ def github_installation_token(
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    scope: dict[str, tuple[str, ...] | dict[str, str]] = {}
+    if repository_scope:
+        scope["repositories"] = repository_scope
+    if permission_scope:
+        scope["permissions"] = dict(permission_scope)
     try:
         with httpx.Client(timeout=30.0) as client:
             response = client.post(
                 f"{connection.api_base_url}/app/installations/{connection.installation_id}/access_tokens",
                 headers=headers,
+                json=scope or None,
             )
             response.raise_for_status()
             payload = response.json()

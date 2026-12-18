@@ -65,7 +65,7 @@ def test_installation_token_uses_connection_api_and_cache(monkeypatch) -> None:
 
         def json(self) -> dict[str, str]:
             expiry = datetime.now(UTC) + timedelta(hours=1)
-            return {"token": "installation-token", "expires_at": expiry.isoformat()}
+            return {"token": f"installation-token-{len(calls)}", "expires_at": expiry.isoformat()}
 
     class Client:
         def __init__(self, **kwargs) -> None:
@@ -77,8 +77,8 @@ def test_installation_token_uses_connection_api_and_cache(monkeypatch) -> None:
         def __exit__(self, *args) -> None:
             return None
 
-        def post(self, url, *, headers):
-            calls.append((url, headers))
+        def post(self, url, *, headers, json):
+            calls.append((url, headers, json))
             return Response()
 
     monkeypatch.setattr(github_app.httpx, "Client", Client)
@@ -86,7 +86,7 @@ def test_installation_token_uses_connection_api_and_cache(monkeypatch) -> None:
     first = github_app.github_installation_token("public", platform_config_file="config.yaml", age_identity="identity")
     second = github_app.github_installation_token("public", platform_config_file="config.yaml", age_identity="identity")
 
-    assert first == second == "installation-token"
+    assert first == second == "installation-token-1"
     assert calls == [
         (
             "https://api.github.com/app/installations/456/access_tokens",
@@ -95,8 +95,22 @@ def test_installation_token_uses_connection_api_and_cache(monkeypatch) -> None:
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
+            None,
         )
     ]
+
+    options = {"platform_config_file": "config.yaml", "age_identity": "identity", "repositories": ("example",)}
+    read = github_app.github_installation_token("public", **options, permissions={"contents": "read"})
+    write_permissions = {"contents": "write", "pull_requests": "write"}
+    write = github_app.github_installation_token("public", **options, permissions=write_permissions)
+    assert github_app.github_installation_token("public", **options, permissions=write_permissions) == write
+    assert (read, write) == ("installation-token-2", "installation-token-3")
+    assert [call[2] for call in calls[1:]] == [
+        {"repositories": ("example",), "permissions": {"contents": "read"}},
+        {"repositories": ("example",), "permissions": write_permissions},
+    ]
+    with pytest.raises(github_app.GitHubAppError, match="scope must not be empty"):
+        github_app.github_installation_token("public", **{**options, "repositories": ()}, permissions=write_permissions)
 
 
 def test_installation_token_reports_invalid_private_key(monkeypatch) -> None:
