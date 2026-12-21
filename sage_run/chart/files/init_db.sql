@@ -154,6 +154,8 @@ CREATE TABLE control_plane.schedules (
     next_run    TIMESTAMPTZ,
     state       JSONB NOT NULL DEFAULT '{}' CONSTRAINT ck_schedules_state_object CHECK (jsonb_typeof(state) = 'object'),
     state_revision BIGINT NOT NULL DEFAULT 0,
+    continuation_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    continuations INTEGER NOT NULL DEFAULT 0,
     created     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

@@ -134,6 +134,13 @@ async def ensure_runtime_schema() -> None:
         )
         await conn.execute(
             text(
+                "ALTER TABLE control_plane.schedules "
+                "ADD COLUMN IF NOT EXISTS continuation_requested BOOLEAN NOT NULL DEFAULT FALSE, "
+                "ADD COLUMN IF NOT EXISTS continuations INTEGER NOT NULL DEFAULT 0"
+            )
+        )
+        await conn.execute(
+            text(
                 "ALTER TABLE task_queue.tasks ADD COLUMN IF NOT EXISTS schedule_id UUID "
                 "CONSTRAINT fk_tasks_schedule REFERENCES control_plane.schedules(id) ON DELETE SET NULL, "
                 "ADD COLUMN IF NOT EXISTS schedule_state_token_digest TEXT"

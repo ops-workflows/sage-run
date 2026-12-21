@@ -256,6 +256,31 @@ copying schedule metadata.
   overwrite another run's update. `unauthorized` means the current task
   attempt does not have access.
 
+#### Continuing immediately
+
+A long backlog can be split across attempts. Set `max_continuations` on the
+schedule, then pass `continue_now: true` with a successful
+`replace_schedule_state` write:
+
+```yaml
+schedules:
+  - name: daily
+    cron: "30 5 * * *"
+    max_continuations: 5
+    prompt: Continue from the schedule state.
+```
+
+After that attempt ends for any reason (success, failure, or timeout), the
+scheduler queues one follow-up attempt of the same schedule with the same
+prompt and a fresh schedule token. The request is stored atomically with the
+state, so only an attempt that saved progress can continue, and a later write
+without `continue_now` withdraws it. Each cron fire resets the cycle count;
+requests beyond `max_continuations` (default `0`) are dropped and logged, and
+the next cron fire picks up from the saved state. Follow-up tasks carry
+`triggered_by: continuation` in their metadata. Save a claim before starting
+expensive work so a timed-out attempt still makes progress, and track retries
+in the state so a failing item cannot consume every continuation.
+
 For deterministic helpers, the runtime also exposes an authenticated
 attempt-start snapshot as JSON in `SAGE_RUN_SCHEDULE_STATE_SNAPSHOT`. It is
 unset for regular tasks or if the read failed. It does not update after a

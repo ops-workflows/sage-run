@@ -14,7 +14,13 @@ from shared.lib.schedule_state import (
     SCHEDULE_STATE_TOKEN_HEADER,
     resolve_schedule_attempt,
 )
-from shared.lib.task_queue import complete_task, dequeue_task, mark_task_resume_pending, mark_task_waiting
+from shared.lib.task_queue import (
+    complete_task,
+    create_task,
+    dequeue_task,
+    mark_task_resume_pending,
+    mark_task_waiting,
+)
 
 pytestmark = pytest.mark.service
 
@@ -171,6 +177,75 @@ async def test_schedule_auth_rejects_spoofing_and_old_attempts(db_session):
 
 
 @pytest.mark.asyncio
+async def test_continue_now_queues_one_bounded_follow_up_after_the_attempt_ends(db_session):
+    from gateway.main import app
+    from gateway.scheduler import _schedule_job_handler, dispatch_schedule_continuations
+
+    agent = Agent(
+        name="checkpoint-workflow",
+        paused=False,
+        config={"schedules": [{"name": "daily", "max_continuations": 1}]},
+    )
+    db_session.add(agent)
+    await db_session.flush()
+    schedule = Schedule(agent_id=agent.id, name="daily", cron="0 0 * * *", prompt="drain")
+    db_session.add(schedule)
+    await db_session.commit()
+
+    async def follow_ups() -> list[Task]:
+        rows = await db_session.scalars(
+            select(Task).where(
+                Task.schedule_id == schedule.id, Task.task_metadata["triggered_by"].astext == "continuation"
+            )
+        )
+        return list(rows.all())
+
+    async def write(task: Task, revision: int, continue_now: bool) -> None:
+        headers = {"X-Task-Id": str(task.id), SCHEDULE_STATE_TOKEN_HEADER: task.schedule_state_token}
+        body = {"expected_revision": revision, "state": {"pending": revision}, "continue_now": continue_now}
+        response = await client.put(SCHEDULE_STATE_PATH, headers=headers, json=body)
+        assert response.json() == {"status": "ok", "revision": revision + 1}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+        await _schedule_job_handler(agent.name, schedule.name, "drain", None)
+        first = await dequeue_task(db_session)
+        await write(first, 0, True)
+        await dispatch_schedule_continuations()
+        assert await follow_ups() == []  # The requesting attempt is still running.
+
+        await complete_task(db_session, first.id, status="timed_out")
+        await dispatch_schedule_continuations()
+        await dispatch_schedule_continuations()
+        [follow_up] = await follow_ups()
+        assert (follow_up.prompt, follow_up.channel, follow_up.task_metadata["continuation"]) == (
+            "drain",
+            "schedule",
+            1,
+        )
+
+        second = await dequeue_task(db_session)
+        assert second.id == follow_up.id and second.schedule_state_token
+        await write(second, 1, True)
+        await write(second, 2, False)  # A later write withdraws the request.
+        await db_session.refresh(schedule)
+        assert schedule.continuation_requested is False
+        await write(second, 3, True)
+        stale = await create_task(db_session, workflow=agent.name, prompt="archived", schedule_id=schedule.id)
+        # An archived queued attempt never runs, so it must not block the continuation.
+        await db_session.execute(update(Task).where(Task.id == stale.id).values(archived_at=datetime.now(UTC)))
+        await db_session.commit()
+        await complete_task(db_session, second.id)
+        await dispatch_schedule_continuations()
+        assert len(await follow_ups()) == 1  # max_continuations reached; the request is dropped.
+        await db_session.refresh(schedule)
+        assert (schedule.continuation_requested, schedule.continuations) == (False, 1)
+
+        await _schedule_job_handler(agent.name, schedule.name, "drain", None)
+        await db_session.refresh(schedule)
+        assert schedule.continuations == 0
+
+
+@pytest.mark.asyncio
 async def test_bootstrap_upgrades_legacy_schedule_and_task_rows(async_engine, db_session):
     from shared.lib import db
 
@@ -187,7 +262,12 @@ async def test_bootstrap_upgrades_legacy_schedule_and_task_rows(async_engine, db
         await conn.execute(
             text("ALTER TABLE task_queue.tasks DROP COLUMN schedule_id, DROP COLUMN schedule_state_token_digest")
         )
-        await conn.execute(text("ALTER TABLE control_plane.schedules DROP COLUMN state, DROP COLUMN state_revision"))
+        await conn.execute(
+            text(
+                "ALTER TABLE control_plane.schedules DROP COLUMN state, DROP COLUMN state_revision, "
+                "DROP COLUMN continuation_requested, DROP COLUMN continuations"
+            )
+        )
 
     db._schema_ready = False
     await db.ensure_runtime_schema()
@@ -197,6 +277,7 @@ async def test_bootstrap_upgrades_legacy_schedule_and_task_rows(async_engine, db
     await db_session.refresh(schedule)
     await db_session.refresh(task)
     assert (schedule.state, schedule.state_revision, schedule.last_run) == ({}, 0, last_run)
+    assert (schedule.continuation_requested, schedule.continuations) == (False, 0)
     assert task.schedule_id is None and task.schedule_state_token_digest is None
     await db_session.execute(update(Schedule).where(Schedule.id == schedule.id).values(state={"migration": True}))
     await db_session.commit()

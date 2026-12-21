@@ -12,15 +12,18 @@ from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import select
 
 from shared.lib.db import async_session_factory
-from shared.lib.models import Agent, Schedule
-from shared.lib.task_queue import create_task
+from shared.lib.models import Agent, Schedule, Task
+from shared.lib.task_queue import ACTIVE_STATUSES, create_task
 
 logger = logging.getLogger(__name__)
 
 _scheduler: AsyncIOScheduler | None = None
+CONTINUATION_JOB_ID = "schedule-continuations"
+CONTINUATION_POLL_SEC = 15
 
 
 def _job_id(agent_name: str, schedule_name: str) -> str:
@@ -59,6 +62,7 @@ async def _schedule_job_handler(agent_name: str, schedule_name: str, prompt: str
             select(Schedule, Agent.paused)
             .join(Agent, Schedule.agent_id == Agent.id)
             .where(Agent.name == agent_name, Schedule.name == schedule_name, Schedule.enabled == True)  # noqa: E712
+            .with_for_update(of=Schedule)
         )
         schedule_row = result.one_or_none()
         if schedule_row is None:
@@ -70,6 +74,9 @@ async def _schedule_job_handler(agent_name: str, schedule_name: str, prompt: str
             logger.info("Skipped schedule for paused agent: agent=%s schedule=%s", agent_name, schedule_name)
             return
 
+        # A cron fire starts a new continuation cycle and supersedes any pending follow-up.
+        sched.continuation_requested = False
+        sched.continuations = 0
         task = await create_task(
             session,
             workflow=agent_name,
@@ -89,6 +96,78 @@ async def _schedule_job_handler(agent_name: str, schedule_name: str, prompt: str
         await session.commit()
 
     logger.info("Created scheduled task %s for %s/%s", task.id, agent_name, schedule_name)
+
+
+def _max_continuations(agent_config: dict[str, Any], schedule_name: str) -> int:
+    schedules = agent_config.get("schedules", []) if isinstance(agent_config, dict) else []
+    for sched in schedules:
+        if isinstance(sched, dict) and sched.get("name") == schedule_name:
+            value = sched.get("max_continuations", 0)
+            return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    return 0
+
+
+async def dispatch_schedule_continuations() -> None:
+    """Queue one follow-up attempt for each schedule whose last state write asked to continue."""
+    async with async_session_factory() as session:
+        schedule_ids = (
+            await session.scalars(select(Schedule.id).where(Schedule.continuation_requested.is_(True)))
+        ).all()
+    for schedule_id in schedule_ids:
+        try:
+            await _dispatch_continuation(schedule_id)
+        except Exception:
+            logger.exception("Failed to dispatch continuation for schedule %s", schedule_id)
+
+
+async def _dispatch_continuation(schedule_id) -> None:
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(Schedule, Agent)
+                .join(Agent, Schedule.agent_id == Agent.id)
+                .where(Schedule.id == schedule_id, Schedule.continuation_requested.is_(True))
+                .with_for_update(of=Schedule, skip_locked=True)
+            )
+        ).one_or_none()
+        if row is None:
+            return
+        sched, agent = row
+        # Wait until the requesting attempt (or any other live attempt of this schedule) has ended.
+        if await session.scalar(
+            select(Task.id)
+            .where(Task.schedule_id == sched.id, Task.status.in_(ACTIVE_STATUSES), Task.archived_at.is_(None))
+            .limit(1)
+        ):
+            return
+
+        sched.continuation_requested = False
+        limit = _max_continuations(agent.config or {}, sched.name)
+        if not sched.enabled or agent.paused or sched.continuations >= limit:
+            await session.commit()
+            logger.warning(
+                "Dropped continuation for %s/%s (enabled=%s paused=%s used=%d limit=%d)",
+                agent.name,
+                sched.name,
+                sched.enabled,
+                agent.paused,
+                sched.continuations,
+                limit,
+            )
+            return
+
+        sched.continuations += 1
+        workflow, schedule_name, number = agent.name, sched.name, sched.continuations
+        task = await create_task(
+            session,
+            workflow=workflow,
+            prompt=sched.prompt or "",
+            channel="schedule",
+            message_channel=_resolve_schedule_channel(agent.config or {}, schedule_name),
+            schedule_id=sched.id,
+            metadata={"schedule": schedule_name, "triggered_by": "continuation", "continuation": number},
+        )
+    logger.info("Created continuation %d task %s for %s/%s", number, task.id, workflow, schedule_name)
 
 
 def _parse_cron(cron_str: str) -> CronTrigger:
@@ -164,6 +243,15 @@ async def start_scheduler() -> None:
         except Exception:
             logger.exception("Failed to register schedule %s/%s", agent_name, sched.name)
 
+    _scheduler.add_job(
+        dispatch_schedule_continuations,
+        trigger=IntervalTrigger(seconds=CONTINUATION_POLL_SEC),
+        id=CONTINUATION_JOB_ID,
+        name="schedule continuations",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     _scheduler.start()
     await _persist_next_runs()
     logger.info("Scheduler started with %d job(s)", len(_scheduler.get_jobs()))
@@ -191,7 +279,7 @@ async def reload_schedules() -> None:
         ).all()
     for schedule, _, _ in rows:
         _parse_cron(schedule.cron)
-    desired = {_job_id(name, schedule.name) for schedule, name, _ in rows}
+    desired = {_job_id(name, schedule.name) for schedule, name, _ in rows} | {CONTINUATION_JOB_ID}
     for job in _scheduler.get_jobs():
         if job.id not in desired:
             _scheduler.remove_job(job.id)

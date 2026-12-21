@@ -67,10 +67,17 @@ def get_schedule_state(headers: dict[str, str] = CurrentHeaders()) -> dict[str, 
 def replace_schedule_state(
     expected_revision: Annotated[int, Field(strict=True, ge=0), "Revision returned by get_schedule_state."],
     state: Annotated[dict[str, Any], "Complete replacement JSON object."],
+    continue_now: Annotated[
+        bool,
+        "Request one follow-up attempt of this schedule as soon as this attempt ends, "
+        "bounded by the schedule's max_continuations. A later write without it withdraws the request.",
+    ] = False,
     headers: dict[str, str] = CurrentHeaders(),
 ) -> dict[str, Any]:
     """Replace this running task's schedule state only if the expected revision matches."""
-    return _schedule_state_request("PUT", headers, {"expected_revision": expected_revision, "state": state})
+    return _schedule_state_request(
+        "PUT", headers, {"expected_revision": expected_revision, "state": state, "continue_now": continue_now}
+    )
 
 
 def _github_headers(token: str) -> dict[str, str]:

@@ -31,7 +31,11 @@ async def test_schedule_tools_use_transport_identity_and_return_explicit_status(
             return httpx.Response(
                 200, json={"status": "ok", "schedule_name": "daily", "revision": 3, "state": {"cursor": "old"}}
             )
-        assert json.loads(request.content) == {"expected_revision": 3, "state": {"cursor": "new"}}
+        assert json.loads(request.content) == {
+            "expected_revision": 3,
+            "state": {"cursor": "new"},
+            "continue_now": False,
+        }
         return httpx.Response(409, json={"status": "conflict", "revision": 4})
 
     monkeypatch.setattr(mcp_platform.httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(handle)))

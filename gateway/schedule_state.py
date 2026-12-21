@@ -18,6 +18,7 @@ router = APIRouter()
 class ScheduleStateReplacement(BaseModel):
     expected_revision: int = Field(strict=True, ge=0, le=2**63 - 1)
     state: dict[str, Any]
+    continue_now: bool = Field(default=False, strict=True)
 
 
 @router.get(SCHEDULE_STATE_PATH)
@@ -51,7 +52,12 @@ async def replace_schedule_state(body: ScheduleStateReplacement, request: Reques
         revision = await session.scalar(
             update(Schedule)
             .where(Schedule.id == attempt.schedule_id, Schedule.state_revision == body.expected_revision)
-            .values(state=body.state, state_revision=Schedule.state_revision + 1)
+            .values(
+                state=body.state,
+                state_revision=Schedule.state_revision + 1,
+                # The scheduler queues one follow-up attempt after this one ends; a later write can withdraw it.
+                continuation_requested=body.continue_now,
+            )
             .returning(Schedule.state_revision)
         )
         if revision is None:

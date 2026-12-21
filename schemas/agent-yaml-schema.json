@@ -188,6 +188,12 @@
             "type": "string",
             "description": "Optional message channel for the scheduled task's final completion post"
           },
+          "max_continuations": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Follow-up attempts per cron cycle that a run may request with replace_schedule_state(continue_now=true)"
+          },
           "enabled": {
             "type": "boolean",
             "default": true

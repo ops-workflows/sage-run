@@ -246,6 +246,8 @@ class Schedule(Base):
     next_run: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     state: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     state_revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    continuation_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    continuations: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     created: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
     agent: Mapped[Agent] = relationship("Agent", back_populates="schedules")
