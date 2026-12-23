@@ -196,6 +196,7 @@
           },
           "enabled": {
             "type": "boolean",
+            "description": "Initial enabled state for a new schedule; sync preserves the current setting for existing schedules",
             "default": true
           }
         }

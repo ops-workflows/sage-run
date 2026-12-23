@@ -40,7 +40,7 @@ workflows/<name>/
 | `runtime.ask_user_question_reminder` | object | `enabled`, `min_turns`, `turn_budget_ratio`, `time_budget_ratio`, `recent_question_turn_window` — nudges the agent to ask before burning its turn/time budget. |
 | `runtime.container_image` | string | Override the runtime image for this workflow. |
 | `runtime.memory_volumes` | list[string] | Named memory volumes for this workflow. |
-| `schedules[]` | array | `name`, `cron` (5-field APScheduler `CronTrigger` syntax), `prompt`, optional `message_channel`, `enabled` (default `true`). Numeric weekdays use APScheduler numbering: Monday is `0` through Sunday `6`. |
+| `schedules[]` | array | `name`, `cron` (5-field APScheduler `CronTrigger` syntax), `prompt`, optional `message_channel`, and initial `enabled` (default `true`). Deploys preserve the pause/resume setting of existing schedules. Numeric weekdays use APScheduler numbering: Monday is `0` through Sunday `6`. |
 | `messaging.channels` | list[string] | Message-bus channel names or provider IDs this workflow listens on. Names are resolved to IDs visible to the configured bot at gateway startup. |
 | `messaging.trigger_words` | list[string] | Prefixes that create a task in configured channels (for example, `@agent`). |
 | `messaging.channel_policies` | object | Per-configured-channel human Mattermost invocation policy; omit the map or channel entry to allow all; each entry requires `allowed_usernames`, with an empty list denying all humans. |

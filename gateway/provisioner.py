@@ -133,7 +133,7 @@ async def run_provisioner_scan() -> None:
 
 
 async def _sync_schedules(session, agent_name: str, schedules_config: list[dict]) -> None:
-    """Sync schedule definitions from agent.yaml to Postgres."""
+    """Sync schedule definitions without overriding operator pause/resume settings."""
     result = await session.execute(select(Agent).where(Agent.name == agent_name))
     agent = result.scalar_one_or_none()
     if not agent:
@@ -154,7 +154,6 @@ async def _sync_schedules(session, agent_name: str, schedules_config: list[dict]
         if existing:
             existing.cron = str(sched_config.get("cron", ""))
             existing.prompt = str(sched_config.get("prompt", ""))
-            existing.enabled = bool(sched_config.get("enabled", True))
             logger.info("Updated schedule '%s' for agent '%s'", schedule_name, agent_name)
             continue
 
